@@ -1192,7 +1192,11 @@
   async function aiRemoveOne(item, removeBgFn){
     const blob = await itemSourceBlob(item);
     const resultBlob = await removeBgFn(blob, {
-      publicPath: BGREMOVAL_DIST,
+      // Deliberately not overriding publicPath here: jsdelivr's mirror of this
+      // package's dist folder has an incomplete resources.json (missing some
+      // model entries), which causes "Resource /models/... not found" errors.
+      // Leaving publicPath unset falls back to IMG.LY's own CDN
+      // (staticimgly.com), which reliably has the full model set.
       output: { format: 'image/png' },
       progress: (key, current, total) => {
         if (total) setAiStatus(`Downloading model… ${Math.round(current/total*100)}%`);
