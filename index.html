@@ -1,0 +1,1421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sticker Cropper — batch PNG/WEBP, 512px, transparent, sheet splitter</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  :root{
+    --bg-app: #e9eaec;
+    --bg-panel: #f6f7f8;
+    --bg-canvas: #d7d9dc;
+    --ink: #1c1e21;
+    --ink-soft: #5b5f66;
+    --line: #d2d4d8;
+    --accent: #6a4cff;
+    --accent-soft: #efe9ff;
+    --accent-ink: #ffffff;
+    --danger: #d64545;
+    --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;height:100%;background:var(--bg-app);color:var(--ink);font-family:var(--sans);}
+  .app{display:flex;flex-direction:column;height:100%;}
+  header{
+    padding:14px 20px;border-bottom:1px solid var(--line);
+    display:flex;align-items:baseline;gap:10px;background:var(--bg-panel);flex-shrink:0;
+  }
+  header h1{font-size:15px;font-weight:700;margin:0;letter-spacing:.2px;}
+  header span{font-size:12px;color:var(--ink-soft);font-family:var(--mono);}
+
+  .filmstrip{
+    flex-shrink:0;display:flex;gap:10px;align-items:center;padding:12px 20px;
+    background:var(--bg-panel);border-bottom:1px solid var(--line);overflow-x:auto;
+  }
+  .thumb{
+    position:relative;width:64px;height:64px;flex-shrink:0;border-radius:6px;overflow:hidden;
+    border:2px solid var(--line);cursor:pointer;background:#fff;
+  }
+  .thumb.active{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft);}
+  .thumb canvas{width:100%;height:100%;display:block;}
+  .thumb .del{
+    position:absolute;top:2px;right:2px;width:16px;height:16px;border-radius:50%;
+    background:rgba(20,20,24,.65);color:#fff;font-size:10px;line-height:16px;text-align:center;
+    cursor:pointer;border:none;padding:0;
+  }
+  .thumb .idx{
+    position:absolute;bottom:2px;left:3px;font-size:9px;color:#fff;font-family:var(--mono);
+    text-shadow:0 1px 2px rgba(0,0,0,.8);
+  }
+  .thumb-add{
+    width:64px;height:64px;flex-shrink:0;border-radius:6px;border:2px dashed var(--line);
+    display:flex;align-items:center;justify-content:center;cursor:pointer;background:#fff;
+    color:var(--ink-soft);font-size:22px;font-weight:300;
+  }
+  .thumb-add:hover{border-color:var(--accent);color:var(--accent);}
+  .filmstrip-empty{font-size:12px;color:var(--ink-soft);}
+
+  .main{flex:1;display:flex;min-height:0;}
+  .stage{
+    flex:1;display:flex;align-items:center;justify-content:center;
+    background:var(--bg-canvas);position:relative;overflow:auto;padding:24px;
+  }
+  .canvas-shell{position:relative;box-shadow:0 1px 3px rgba(0,0,0,.15), 0 8px 30px rgba(0,0,0,.10);border-radius:4px;overflow:hidden;background:#fff;}
+  canvas#view{display:block;touch-action:none;cursor:grab;}
+  canvas#view.tool-erase, canvas#view.tool-restore{cursor:crosshair;}
+  canvas#view.tool-wand{cursor:copy;}
+  canvas#view.dragging{cursor:grabbing;}
+  canvas#view.split-mode{cursor:crosshair;}
+  .dropzone{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    flex-direction:column;gap:10px;background:rgba(255,255,255,.96);
+    border:2px dashed var(--line);z-index:5;border-radius:4px;
+  }
+  .dropzone.hidden{display:none;}
+  .dropzone p{margin:0;color:var(--ink-soft);font-size:13px;text-align:center;max-width:240px;}
+  .panel{
+    width:308px;flex-shrink:0;background:var(--bg-panel);border-left:1px solid var(--line);
+    overflow-y:auto;padding:0 0 24px 0;
+  }
+  fieldset{border:none;margin:0;padding:16px 18px;border-bottom:1px solid var(--line);}
+  fieldset:disabled{opacity:.45;}
+  legend{
+    font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;
+    color:var(--ink-soft);padding:0 0 10px 0;display:flex;align-items:center;gap:6px;width:100%;
+  }
+  .row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px;}
+  .row:last-child{margin-bottom:0;}
+  label{font-size:12.5px;color:var(--ink);}
+  .hint{font-size:11px;color:var(--ink-soft);line-height:1.5;margin:0 0 10px 0;}
+  input[type=range]{flex:1;accent-color:var(--accent);}
+  input[type=number]{width:56px;font-family:var(--mono);font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);}
+  select{font-size:12.5px;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);width:100%;}
+  .btnrow{display:flex;gap:8px;flex-wrap:wrap;}
+  button{
+    font-family:var(--sans);font-size:12.5px;font-weight:600;padding:8px 12px;border-radius:5px;
+    border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;transition:.12s;
+  }
+  button:hover{border-color:var(--accent);color:var(--accent);}
+  button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);}
+  button.primary:hover{opacity:.92;color:var(--accent-ink);}
+  button.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);}
+  button.full{width:100%;}
+  button.danger:hover{border-color:var(--danger);color:var(--danger);}
+  button:disabled{opacity:.4;cursor:not-allowed;}
+  button:disabled:hover{border-color:var(--line);color:var(--ink);}
+  .toolgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+  .swatch{
+    width:22px;height:22px;border-radius:4px;border:1px solid var(--line);flex-shrink:0;
+    background-image:linear-gradient(45deg,#ccc 25%,transparent 25%),linear-gradient(-45deg,#ccc 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#ccc 75%),linear-gradient(-45deg,transparent 75%,#ccc 75%);
+    background-size:8px 8px;background-position:0 0,0 4px,4px -4px,-4px 0;
+  }
+  .aspectgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px;}
+  .aspectgrid button{padding:7px 4px;font-size:11px;}
+  .dims{font-family:var(--mono);font-size:12px;color:var(--ink-soft);}
+  .dims b{color:var(--ink);}
+  .checkbox-row{display:flex;align-items:center;gap:7px;}
+  .checkbox-row input{accent-color:var(--accent);}
+  .file-input{display:none;}
+  .exportbar{display:flex;gap:8px;}
+  .exportbar select{flex:1;}
+  a.download-link{display:none;}
+  .credit{font-size:10.5px;color:var(--ink-soft);padding:12px 18px 0;}
+  .apply-all{font-size:11px;color:var(--accent);cursor:pointer;text-decoration:underline;background:none;border:none;padding:0;font-weight:600;}
+  .status{font-size:11.5px;color:var(--ink-soft);margin-top:8px;}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Sticker Cropper</h1>
+    <span>PNG · WEBP · transparent · max side 512px · batch export · split multi-sticker sheets</span>
+  </header>
+
+  <div class="filmstrip" id="filmstrip">
+    <div class="thumb-add" id="thumbAdd" title="Add images">+</div>
+    <span class="filmstrip-empty" id="filmstripEmpty">Upload one or more images to build a batch — each keeps its own crop, background removal, and adjustments.</span>
+  </div>
+
+  <div class="main">
+    <div class="stage">
+      <div class="canvas-shell">
+        <canvas id="view" width="520" height="520"></canvas>
+        <div class="dropzone" id="dropzone">
+          <p>Drop one or more images here, or upload to start cropping, removing backgrounds, and exporting 512px stickers.</p>
+          <button class="primary" id="uploadBtn">Upload images</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+
+      <fieldset>
+        <legend>1 · Image</legend>
+        <div class="btnrow">
+          <button id="uploadBtn2" class="full">Add image(s) to batch</button>
+        </div>
+        <input type="file" id="fileInput" class="file-input" accept="image/png,image/jpeg,image/webp" multiple>
+        <p class="hint">Every thumbnail above is a separate sticker with its own settings. Click one to edit it.</p>
+      </fieldset>
+
+      <fieldset id="fsSplit" disabled>
+        <legend>2 · Split a sheet into stickers</legend>
+        <p class="hint">Uploaded one image with several stickers on it (like a 6-up sheet)? Turn on marking, draw a box around each sticker — drag corners to resize, drag the middle to move, tap the × to delete — then split them into separate images in the batch.</p>
+        <div class="btnrow" style="margin-bottom:10px;">
+          <button id="toggleSplit" class="full">✂️ Mark regions on this image</button>
+        </div>
+        <div class="row">
+          <label>Auto-grid</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="number" id="gridRows" min="1" max="12" value="2" style="width:44px;">
+            <span style="font-size:11px;color:var(--ink-soft);">rows ×</span>
+            <input type="number" id="gridCols" min="1" max="12" value="3" style="width:44px;">
+            <span style="font-size:11px;color:var(--ink-soft);">cols</span>
+          </div>
+        </div>
+        <div class="btnrow" style="margin-bottom:10px;">
+          <button id="genGrid" class="full">Generate grid, then fine-tune by dragging</button>
+        </div>
+        <div class="row">
+          <label>Regions marked</label>
+          <span class="dims" id="splitCount"><b>0</b></span>
+        </div>
+        <div class="checkbox-row" style="margin:8px 0;">
+          <input type="checkbox" id="removeSheetAfterSplit" checked>
+          <label for="removeSheetAfterSplit">Remove this sheet from batch after splitting</label>
+        </div>
+        <div class="btnrow">
+          <button id="clearRegions">Clear regions</button>
+          <button id="doSplitBtn" class="primary" disabled>Split into images</button>
+        </div>
+        <div class="status" id="splitStatus"></div>
+      </fieldset>
+
+      <fieldset id="fsRemove" disabled>
+        <legend>3 · Remove background</legend>
+
+        <p class="hint">One-click AI cutout finds the subject automatically — works on photos, not just flat colors. Then fine-tune with the manual tools if needed.</p>
+        <div class="btnrow" style="margin-bottom:8px;">
+          <button id="aiRemove" class="primary full">✨ Auto-remove background (AI)</button>
+        </div>
+        <div class="checkbox-row" style="margin-bottom:8px;">
+          <input type="checkbox" id="aiApplyAll">
+          <label for="aiApplyAll">Apply to every image in the batch</label>
+        </div>
+        <div class="status" id="aiStatus"></div>
+        <div class="btnrow" style="margin:10px 0 4px;">
+          <button id="undoRemove">↶ Undo</button>
+          <button id="resetImage" class="danger">Reset this image</button>
+        </div>
+
+        <p class="hint" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px;">Manual touch-up: pick a tool, then click the background or draw with the brush. Magic wand removes connected pixels of a similar color.</p>
+        <div class="toolgrid" style="margin-bottom:10px;">
+          <button id="toolPan">✋ Pan / zoom</button>
+          <button id="toolWand">🪄 Magic wand</button>
+          <button id="toolErase">🧽 Erase (draw)</button>
+          <button id="toolRestore">↩️ Restore (draw)</button>
+        </div>
+        <div class="row">
+          <label for="tolerance">Color tolerance</label>
+          <input type="range" id="tolerance" min="0" max="100" value="30">
+        </div>
+        <div class="row">
+          <label for="feather">Edge feather</label>
+          <input type="range" id="feather" min="0" max="40" value="8">
+        </div>
+        <div class="row">
+          <label for="brush">Brush size</label>
+          <input type="range" id="brush" min="4" max="150" value="30">
+        </div>
+        <div class="row">
+          <label>Sampled color</label>
+          <div class="swatch" id="swatchInner" style="background-color:transparent;"></div>
+        </div>
+        <div class="checkbox-row" style="margin-bottom:10px;">
+          <input type="checkbox" id="globalKey">
+          <label for="globalKey">Remove color everywhere (not just connected area)</label>
+        </div>
+        <div class="btnrow">
+          <button id="autoRemove">Auto-remove edges</button>
+          <button id="softenEdges">Soften edges</button>
+        </div>
+      </fieldset>
+
+      <fieldset id="fsCrop" disabled>
+        <legend>4 · Crop frame</legend>
+        <div class="aspectgrid">
+          <button data-ar="1:1" class="ar active">1:1</button>
+          <button data-ar="4:5" class="ar">4:5</button>
+          <button data-ar="5:4" class="ar">5:4</button>
+          <button data-ar="3:4" class="ar">3:4</button>
+          <button data-ar="4:3" class="ar">4:3</button>
+          <button data-ar="9:16" class="ar">9:16</button>
+          <button data-ar="16:9" class="ar">16:9</button>
+          <button data-ar="2:3" class="ar">2:3</button>
+          <button data-ar="custom" class="ar">Custom</button>
+        </div>
+        <div class="row" id="customRow" style="display:none;">
+          <label>Ratio W : H</label>
+          <div style="display:flex;gap:6px;">
+            <input type="number" id="customW" min="1" value="512">
+            <input type="number" id="customH" min="1" value="512">
+          </div>
+        </div>
+        <div class="row">
+          <label for="zoom">Zoom</label>
+          <input type="range" id="zoom" min="0.05" max="5" step="0.01" value="1">
+        </div>
+        <div class="btnrow">
+          <button id="centerView" class="full">Center image in frame</button>
+        </div>
+        <div style="margin-top:10px;"><button class="apply-all" id="applyAspectAll">Use this ratio for every image in the batch</button></div>
+      </fieldset>
+
+      <fieldset id="fsAdjust" disabled>
+        <legend>5 · Adjust</legend>
+        <div class="row">
+          <label for="brightness">Brightness</label>
+          <input type="range" id="brightness" min="50" max="150" value="100">
+        </div>
+        <div class="row">
+          <label for="contrast">Contrast</label>
+          <input type="range" id="contrast" min="50" max="150" value="100">
+        </div>
+        <div class="row">
+          <label for="saturate">Saturation</label>
+          <input type="range" id="saturate" min="0" max="200" value="100">
+        </div>
+        <div class="btnrow">
+          <button id="resetAdjust" class="full">Reset adjustments</button>
+        </div>
+      </fieldset>
+
+      <fieldset id="fsExport" disabled>
+        <legend>6 · Export</legend>
+        <div class="row">
+          <label>This image's output size</label>
+          <span class="dims" id="dimsLabel"><b>512 × 512</b> px</span>
+        </div>
+        <div class="exportbar" style="margin:10px 0;">
+          <select id="format">
+            <option value="image/png">PNG</option>
+            <option value="image/webp">WEBP</option>
+          </select>
+        </div>
+        <div class="row" id="qualityRow" style="display:none;">
+          <label for="quality">WEBP quality</label>
+          <input type="range" id="quality" min="10" max="100" value="92">
+        </div>
+        <div class="btnrow" style="margin-bottom:10px;">
+          <button id="exportOne" class="full">Download this image</button>
+        </div>
+        <button id="exportAll" class="primary full">Export all (<span id="batchCount">0</span>) as ZIP</button>
+        <div class="status" id="exportStatus"></div>
+      </fieldset>
+
+      <p class="credit">Transparent PNG/WEBP · long side always 512px, short side ≤512px, aspect preserved · each thumbnail exports with its own crop, background, and adjustments · split a multi-sticker sheet into separate images before cropping each one. AI background removal runs locally in your browser via <a href="https://img.ly" target="_blank" rel="noopener">IMG.LY background-removal</a> — nothing is uploaded to a server. First use downloads a ~40–80MB model, cached afterward.</p>
+    </div>
+  </div>
+</div>
+<a id="downloadLink" class="download-link"></a>
+
+<script>
+(function(){
+  const view = document.getElementById('view');
+  const ctx = view.getContext('2d', {willReadFrequently:true});
+  const VIEW_W = view.width, VIEW_H = view.height;
+  const FRAME_MARGIN = 30;
+
+  const dropzone = document.getElementById('dropzone');
+  const fileInput = document.getElementById('fileInput');
+  const filmstrip = document.getElementById('filmstrip');
+  const thumbAdd = document.getElementById('thumbAdd');
+  const filmstripEmpty = document.getElementById('filmstripEmpty');
+
+  const fieldsets = ['fsSplit','fsRemove','fsCrop','fsAdjust','fsExport'].map(id=>document.getElementById(id));
+
+  // ---- batch of items ----
+  let items = [];       // each: {id,name,img,srcCanvas,srcCtx,original,zoom,panX,panY,aspectW,aspectH,brightness,contrast,saturate,keyColor,thumbEl}
+  let activeIndex = -1;
+  let nextId = 1;
+
+  function A(){ return activeIndex >= 0 ? items[activeIndex] : null; }
+
+  // shared tool/ui state (not per-image)
+  const ui = { tool:'pan', brush:30, tolerance:30, feather:8, dragging:false, painting:false, lastX:0, lastY:0, mode:'crop', splitDrag:null };
+
+  // ---- undo history (per-item stack of full-image pixel snapshots) ----
+  const UNDO_LIMIT = 12;
+  function pushUndo(item){
+    if (!item) return;
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    const snap = item.srcCtx.getImageData(0,0,w,h).data.slice();
+    item.undoStack = item.undoStack || [];
+    item.undoStack.push(snap);
+    if (item.undoStack.length > UNDO_LIMIT) item.undoStack.shift();
+  }
+  function popUndo(item){
+    if (!item || !item.undoStack || !item.undoStack.length) return false;
+    const snap = item.undoStack.pop();
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    item.srcCtx.putImageData(new ImageData(new Uint8ClampedArray(snap), w, h), 0, 0);
+    return true;
+  }
+
+  // ---- checkerboard pattern ----
+  const checkerCanvas = document.createElement('canvas');
+  checkerCanvas.width = 16; checkerCanvas.height = 16;
+  const cctx = checkerCanvas.getContext('2d');
+  cctx.fillStyle = '#ffffff'; cctx.fillRect(0,0,16,16);
+  cctx.fillStyle = '#c9cbcf';
+  cctx.fillRect(0,0,8,8); cctx.fillRect(8,8,8,8);
+  const checkerPattern = ctx.createPattern(checkerCanvas, 'repeat');
+
+  function smallChecker(targetCtx, w, h){
+    const p = targetCtx.createPattern(checkerCanvas, 'repeat');
+    targetCtx.fillStyle = p;
+    targetCtx.fillRect(0,0,w,h);
+  }
+
+  // ---- frame geometry (operates on active item) ----
+  function computeFrame(item){
+    const maxBox = Math.min(VIEW_W, VIEW_H) - FRAME_MARGIN*2;
+    let fw, fh;
+    if (item.aspectW >= item.aspectH){
+      fw = maxBox; fh = maxBox * (item.aspectH/item.aspectW);
+    } else {
+      fh = maxBox; fw = maxBox * (item.aspectW/item.aspectH);
+    }
+    return { x:(VIEW_W-fw)/2, y:(VIEW_H-fh)/2, w:fw, h:fh };
+  }
+  function baseScale(item, frame){ return Math.max(frame.w/item.img.width, frame.h/item.img.height); }
+  function currentScale(item, frame){ return baseScale(item, frame) * item.zoom; }
+  function containScale(item, frame){ return Math.min(frame.w/item.img.width, frame.h/item.img.height); }
+  function minZoomFor(item){
+    const frame = computeFrame(item);
+    const cover = baseScale(item, frame);
+    const contain = containScale(item, frame);
+    return Math.max(0.02, contain/cover);
+  }
+  function fitZoomFor(item){ return minZoomFor(item); }
+  function updateZoomRange(){
+    const item = A(); if (!item) return;
+    const minZoom = minZoomFor(item);
+    const zoomEl = document.getElementById('zoom');
+    zoomEl.min = minZoom.toFixed(3);
+    if (item.zoom < minZoom) item.zoom = minZoom;
+    zoomEl.value = item.zoom;
+  }
+  function toSrc(item, frame, vx, vy){
+    const scale = currentScale(item, frame);
+    const cx = frame.x + frame.w/2 + item.panX;
+    const cy = frame.y + frame.h/2 + item.panY;
+    return { x:(vx-cx)/scale + item.img.width/2, y:(vy-cy)/scale + item.img.height/2 };
+  }
+  function filterString(item){
+    return `brightness(${item.brightness}%) contrast(${item.contrast}%) saturate(${item.saturate}%)`;
+  }
+
+  // ---- split-sheet geometry (fits whole source image into the view, ignores zoom/pan) ----
+  function splitFit(item){
+    const maxW = VIEW_W - FRAME_MARGIN*2, maxH = VIEW_H - FRAME_MARGIN*2;
+    const scale = Math.min(maxW/item.img.width, maxH/item.img.height);
+    const w = item.img.width*scale, h = item.img.height*scale;
+    return { scale, offX:(VIEW_W-w)/2, offY:(VIEW_H-h)/2, w, h };
+  }
+  function splitToView(item, r){
+    const f = splitFit(item);
+    return { x:f.offX+r.x*f.scale, y:f.offY+r.y*f.scale, w:r.w*f.scale, h:r.h*f.scale };
+  }
+  function viewToSplitSrc(item, vx, vy){
+    const f = splitFit(item);
+    return { x:(vx-f.offX)/f.scale, y:(vy-f.offY)/f.scale };
+  }
+
+  function renderSplitView(item){
+    ctx.clearRect(0,0,VIEW_W,VIEW_H);
+    ctx.fillStyle = checkerPattern;
+    ctx.fillRect(0,0,VIEW_W,VIEW_H);
+    const f = splitFit(item);
+    ctx.save();
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(item.srcCanvas, f.offX, f.offY, f.w, f.h);
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = 'rgba(20,20,24,.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(f.offX+0.5, f.offY+0.5, Math.max(0,f.w-1), Math.max(0,f.h-1));
+    ctx.restore();
+
+    const rects = item.splitRects || [];
+    rects.forEach((r,i)=>{
+      if (r.w<=0 || r.h<=0) return;
+      const v = splitToView(item, r);
+      ctx.save();
+      ctx.fillStyle = 'rgba(106,76,255,.14)';
+      ctx.fillRect(v.x, v.y, v.w, v.h);
+      ctx.strokeStyle = '#6a4cff';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(v.x+1, v.y+1, Math.max(0,v.w-2), Math.max(0,v.h-2));
+      ctx.fillStyle = '#6a4cff';
+      [[v.x,v.y],[v.x+v.w,v.y],[v.x,v.y+v.h],[v.x+v.w,v.y+v.h]].forEach(([hx,hy])=>{
+        ctx.beginPath(); ctx.arc(hx,hy,4,0,Math.PI*2); ctx.fill();
+      });
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11px -apple-system, sans-serif';
+      const label = String(i+1);
+      const lw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(106,76,255,.92)';
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(v.x+4, v.y+4, lw+10, 16, 3) : ctx.rect(v.x+4, v.y+4, lw+10, 16);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, v.x+9, v.y+16);
+      const bx = v.x+v.w, by = v.y;
+      ctx.beginPath(); ctx.arc(bx,by,9,0,Math.PI*2);
+      ctx.fillStyle = 'rgba(20,20,24,.75)'; ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(bx-3,by-3); ctx.lineTo(bx+3,by+3);
+      ctx.moveTo(bx+3,by-3); ctx.lineTo(bx-3,by+3); ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  // ---- main render ----
+  function render(){
+    const activeItem = A();
+    if (ui.mode === 'split' && activeItem){
+      renderSplitView(activeItem);
+      refreshActiveThumb(activeItem);
+      updateDimsLabel();
+      return;
+    }
+    ctx.clearRect(0,0,VIEW_W,VIEW_H);
+    ctx.fillStyle = checkerPattern;
+    ctx.fillRect(0,0,VIEW_W,VIEW_H);
+
+    const item = A();
+    if (item){
+      const frame = computeFrame(item);
+      const scale = currentScale(item, frame);
+      const destW = item.img.width*scale, destH = item.img.height*scale;
+      const destX = frame.x + frame.w/2 + item.panX - destW/2;
+      const destY = frame.y + frame.h/2 + item.panY - destH/2;
+
+      ctx.save();
+      ctx.filter = filterString(item);
+      ctx.drawImage(item.srcCanvas, destX, destY, destW, destH);
+      ctx.restore();
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(20,20,24,0.55)';
+      ctx.beginPath();
+      ctx.rect(0,0,VIEW_W,VIEW_H);
+      ctx.rect(frame.x, frame.y, frame.w, frame.h);
+      ctx.fill('evenodd');
+      ctx.restore();
+
+      ctx.save();
+      ctx.strokeStyle = '#6a4cff';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(frame.x+1, frame.y+1, frame.w-2, frame.h-2);
+      ctx.restore();
+
+      refreshActiveThumb(item);
+    }
+    updateDimsLabel();
+  }
+
+  function outputSize(item){
+    let w,h;
+    if (item.aspectW >= item.aspectH){ w=512; h=Math.max(1, Math.round(512*item.aspectH/item.aspectW)); }
+    else { h=512; w=Math.max(1, Math.round(512*item.aspectW/item.aspectH)); }
+    return {w,h};
+  }
+  function updateDimsLabel(){
+    const item = A();
+    if (!item) return;
+    if (ui.mode === 'split'){
+      const n = (item.splitRects||[]).filter(r=>r.w>2 && r.h>2).length;
+      document.getElementById('dimsLabel').innerHTML = `<b>${n}</b> region(s) marked`;
+      return;
+    }
+    const {w,h} = outputSize(item);
+    document.getElementById('dimsLabel').innerHTML = `<b>${w} × ${h}</b> px`;
+  }
+
+  // ---- filmstrip UI ----
+  function refreshActiveThumb(item){
+    if (!item || !item.thumbCtx) return;
+    const tctx = item.thumbCtx, tw = 64, th = 64;
+    tctx.clearRect(0,0,tw,th);
+    smallChecker(tctx, tw, th);
+    const scale = Math.min(tw/item.img.width, th/item.img.height);
+    const dw = item.img.width*scale, dh = item.img.height*scale;
+    tctx.drawImage(item.srcCanvas, (tw-dw)/2, (th-dh)/2, dw, dh);
+  }
+
+  function rebuildFilmstrip(){
+    filmstrip.querySelectorAll('.thumb').forEach(el=>el.remove());
+    filmstripEmpty.style.display = items.length ? 'none' : 'inline';
+    items.forEach((item, i)=>{
+      const div = document.createElement('div');
+      div.className = 'thumb' + (i===activeIndex ? ' active' : '');
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      item.thumbCtx = c.getContext('2d');
+      div.appendChild(c);
+      const idx = document.createElement('span');
+      idx.className = 'idx'; idx.textContent = (i+1);
+      div.appendChild(idx);
+      const del = document.createElement('button');
+      del.className = 'del'; del.textContent = '×';
+      del.title = 'Remove from batch';
+      del.addEventListener('click', (e)=>{ e.stopPropagation(); removeItem(i); });
+      div.appendChild(del);
+      div.addEventListener('click', ()=> setActive(i));
+      filmstrip.insertBefore(div, thumbAdd);
+      refreshActiveThumb(item);
+    });
+    document.getElementById('batchCount').textContent = items.length;
+    document.getElementById('exportAll').disabled = items.length === 0;
+  }
+
+  function setActive(i){
+    activeIndex = i;
+    const item = A();
+    // reflect this item's saved settings into the controls
+    updateZoomRange();
+    document.querySelectorAll('.ar').forEach(b=>b.classList.remove('active'));
+    const arMatch = [...document.querySelectorAll('.ar')].find(b=>{
+      if (b.dataset.ar === 'custom') return false;
+      const [w,h] = b.dataset.ar.split(':').map(Number);
+      return w === item.aspectW && h === item.aspectH;
+    });
+    document.getElementById('customRow').style.display = 'none';
+    if (arMatch){ arMatch.classList.add('active'); }
+    else {
+      document.querySelector('.ar[data-ar="custom"]').classList.add('active');
+      document.getElementById('customRow').style.display = 'flex';
+      document.getElementById('customW').value = item.aspectW;
+      document.getElementById('customH').value = item.aspectH;
+    }
+    document.getElementById('brightness').value = item.brightness;
+    document.getElementById('contrast').value = item.contrast;
+    document.getElementById('saturate').value = item.saturate;
+    showSwatch(item.keyColor || {r:0,g:0,b:0,a:0});
+    rebuildFilmstrip();
+    updateSplitStatus();
+    render();
+  }
+
+  function removeItem(i){
+    items.splice(i,1);
+    if (items.length === 0){
+      activeIndex = -1;
+      ui.mode = 'crop'; ui.splitDrag = null;
+      view.classList.remove('split-mode');
+      const stBtn = document.getElementById('toggleSplit');
+      stBtn.classList.remove('active'); stBtn.textContent = '✂️ Mark regions on this image';
+      dropzone.classList.remove('hidden');
+      fieldsets.forEach(f=>f.disabled = true);
+      ctx.clearRect(0,0,VIEW_W,VIEW_H);
+      ctx.fillStyle = checkerPattern; ctx.fillRect(0,0,VIEW_W,VIEW_H);
+    } else {
+      activeIndex = Math.max(0, Math.min(activeIndex, items.length-1));
+    }
+    rebuildFilmstrip();
+    if (activeIndex >= 0) setActive(activeIndex);
+    document.getElementById('exportAll').disabled = items.length === 0;
+  }
+
+  // ---- loading files ----
+  function loadFiles(fileList){
+    const files = Array.from(fileList).filter(f=>f.type.startsWith('image/'));
+    if (!files.length) return;
+    let remaining = files.length;
+    files.forEach(file=>{
+      const reader = new FileReader();
+      reader.onload = (e)=>{
+        const img = new Image();
+        img.onload = ()=>{
+          const srcCanvas = document.createElement('canvas');
+          srcCanvas.width = img.naturalWidth; srcCanvas.height = img.naturalHeight;
+          const srcCtx = srcCanvas.getContext('2d', {willReadFrequently:true});
+          srcCtx.drawImage(img,0,0);
+          const data = srcCtx.getImageData(0,0,img.naturalWidth,img.naturalHeight);
+          const original = new Uint8ClampedArray(data.data);
+          const item = {
+            id: nextId++, name: file.name.replace(/\.[^.]+$/, ''),
+            img, srcCanvas, srcCtx, original,
+            zoom:1, panX:0, panY:0,
+            aspectW: items.length ? items[items.length-1].aspectW : 1,
+            aspectH: items.length ? items[items.length-1].aspectH : 1,
+            brightness:100, contrast:100, saturate:100,
+            keyColor:null, splitRects:[]
+          };
+          item.zoom = fitZoomFor(item);
+          items.push(item);
+          dropzone.classList.add('hidden');
+          fieldsets.forEach(f=>f.disabled = false);
+          setActive(items.length-1);
+          remaining--;
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  document.getElementById('uploadBtn').addEventListener('click', ()=>fileInput.click());
+  document.getElementById('uploadBtn2').addEventListener('click', ()=>fileInput.click());
+  thumbAdd.addEventListener('click', ()=>fileInput.click());
+  fileInput.addEventListener('change', (e)=>{ if (e.target.files.length) loadFiles(e.target.files); fileInput.value=''; });
+
+  ['dragover','dragenter'].forEach(evt=>{
+    view.parentElement.addEventListener(evt, (e)=>{ e.preventDefault(); if (!items.length) dropzone.classList.remove('hidden'); });
+  });
+  view.parentElement.addEventListener('drop', (e)=>{
+    e.preventDefault();
+    if (e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
+  });
+
+  // ---- tools ----
+  const toolButtons = {
+    pan: document.getElementById('toolPan'), wand: document.getElementById('toolWand'),
+    erase: document.getElementById('toolErase'), restore: document.getElementById('toolRestore')
+  };
+  function setTool(t){
+    ui.tool = t;
+    Object.entries(toolButtons).forEach(([k,btn])=>btn.classList.toggle('active', k===t));
+    view.classList.remove('tool-erase','tool-restore','tool-wand');
+    if (t==='erase') view.classList.add('tool-erase');
+    if (t==='restore') view.classList.add('tool-restore');
+    if (t==='wand') view.classList.add('tool-wand');
+  }
+  toolButtons.pan.addEventListener('click', ()=>setTool('pan'));
+  toolButtons.wand.addEventListener('click', ()=>setTool('wand'));
+  toolButtons.erase.addEventListener('click', ()=>setTool('erase'));
+  toolButtons.restore.addEventListener('click', ()=>setTool('restore'));
+  setTool('pan');
+
+  // ---- pointer interaction ----
+  function getPos(e){
+    const r = view.getBoundingClientRect();
+    const cx = (e.touches ? e.touches[0].clientX : e.clientX);
+    const cy = (e.touches ? e.touches[0].clientY : e.clientY);
+    return { x:(cx-r.left)*(VIEW_W/r.width), y:(cy-r.top)*(VIEW_H/r.height) };
+  }
+
+  view.addEventListener('mousedown', (e)=>{
+    if (!A()) return;
+    const pos = getPos(e);
+    if (ui.mode === 'split'){ splitPointerDown(pos); return; }
+    ui.lastX = pos.x; ui.lastY = pos.y;
+    if (ui.tool === 'pan'){ ui.dragging = true; view.classList.add('dragging'); }
+    else if (ui.tool === 'wand'){ pushUndo(A()); handleWandClick(pos); }
+    else { pushUndo(A()); ui.painting = true; paintAt(pos, ui.tool==='erase'); }
+  });
+  window.addEventListener('mousemove', (e)=>{
+    if (!A()) return;
+    const pos = getPos(e);
+    if (ui.mode === 'split'){ splitPointerMove(pos); return; }
+    if (ui.dragging){
+      const item = A();
+      item.panX += (pos.x - ui.lastX); item.panY += (pos.y - ui.lastY);
+      ui.lastX = pos.x; ui.lastY = pos.y;
+      render();
+    } else if (ui.painting){
+      paintAt(pos, ui.tool==='erase');
+    }
+  });
+  window.addEventListener('mouseup', ()=>{
+    if (ui.mode === 'split'){ splitPointerUp(); return; }
+    ui.dragging=false; ui.painting=false; view.classList.remove('dragging');
+  });
+  view.addEventListener('wheel', (e)=>{
+    if (!A() || ui.mode === 'split') return;
+    e.preventDefault();
+    const item = A();
+    const delta = e.deltaY > 0 ? -0.05 : 0.05;
+    const minZoom = minZoomFor(item);
+    item.zoom = Math.min(5, Math.max(minZoom, item.zoom + delta));
+    document.getElementById('zoom').min = minZoom.toFixed(3);
+    document.getElementById('zoom').value = item.zoom;
+    render();
+  }, {passive:false});
+
+  view.addEventListener('touchstart', (e)=>{
+    if (!A()) return; e.preventDefault();
+    const pos = getPos(e);
+    if (ui.mode === 'split'){ splitPointerDown(pos); return; }
+    ui.lastX = pos.x; ui.lastY = pos.y;
+    if (ui.tool==='pan') ui.dragging = true;
+    else if (ui.tool==='wand'){ pushUndo(A()); handleWandClick(pos); }
+    else { pushUndo(A()); ui.painting = true; paintAt(pos, ui.tool==='erase'); }
+  }, {passive:false});
+  view.addEventListener('touchmove', (e)=>{
+    if (!A()) return; e.preventDefault();
+    const pos = getPos(e);
+    if (ui.mode === 'split'){ splitPointerMove(pos); return; }
+    if (ui.dragging){
+      const item = A();
+      item.panX += (pos.x-ui.lastX); item.panY += (pos.y-ui.lastY);
+      ui.lastX = pos.x; ui.lastY = pos.y; render();
+    } else if (ui.painting){ paintAt(pos, ui.tool==='erase'); }
+  }, {passive:false});
+  view.addEventListener('touchend', ()=>{
+    if (ui.mode === 'split'){ splitPointerUp(); return; }
+    ui.dragging=false; ui.painting=false;
+  });
+
+  // ---- split-sheet interaction ----
+  const HANDLE_R = 8, DEL_R = 9;
+
+  function splitHitTest(item, pos){
+    const rects = item.splitRects || [];
+    for (let i=rects.length-1; i>=0; i--){
+      const r = rects[i];
+      if (r.w<=0 || r.h<=0) continue;
+      const v = splitToView(item, r);
+      const dbx = pos.x-(v.x+v.w), dby = pos.y-v.y;
+      if (dbx*dbx+dby*dby <= DEL_R*DEL_R) return {type:'delete', index:i};
+      const corners = [
+        {c:'nw', x:v.x, y:v.y}, {c:'ne', x:v.x+v.w, y:v.y},
+        {c:'sw', x:v.x, y:v.y+v.h}, {c:'se', x:v.x+v.w, y:v.y+v.h}
+      ];
+      for (const cn of corners){
+        const ddx = pos.x-cn.x, ddy = pos.y-cn.y;
+        if (ddx*ddx+ddy*ddy <= HANDLE_R*HANDLE_R) return {type:'resize', index:i, corner:cn.c};
+      }
+      if (pos.x>=v.x && pos.x<=v.x+v.w && pos.y>=v.y && pos.y<=v.y+v.h) return {type:'move', index:i};
+    }
+    return null;
+  }
+
+  function splitPointerDown(pos){
+    const item = A(); if (!item) return;
+    if (!item.splitRects) item.splitRects = [];
+    const hit = splitHitTest(item, pos);
+    if (hit && hit.type === 'delete'){
+      item.splitRects.splice(hit.index,1);
+      updateSplitStatus(); render();
+      return;
+    }
+    if (hit && hit.type === 'resize'){
+      ui.splitDrag = {type:'resize', index:hit.index, corner:hit.corner, orig:{...item.splitRects[hit.index]}};
+      return;
+    }
+    if (hit && hit.type === 'move'){
+      const src = viewToSplitSrc(item, pos.x, pos.y);
+      ui.splitDrag = {type:'move', index:hit.index, startSrcX:src.x, startSrcY:src.y, orig:{...item.splitRects[hit.index]}};
+      return;
+    }
+    const src = viewToSplitSrc(item, pos.x, pos.y);
+    const sx = Math.max(0, Math.min(item.img.width, src.x));
+    const sy = Math.max(0, Math.min(item.img.height, src.y));
+    item.splitRects.push({x:sx, y:sy, w:0, h:0});
+    ui.splitDrag = {type:'create', index:item.splitRects.length-1, startSrcX:sx, startSrcY:sy};
+  }
+
+  function splitPointerMove(pos){
+    const item = A(); if (!item || !ui.splitDrag) return;
+    const src = viewToSplitSrc(item, pos.x, pos.y);
+    const clampX = Math.max(0, Math.min(item.img.width, src.x));
+    const clampY = Math.max(0, Math.min(item.img.height, src.y));
+    const d = ui.splitDrag;
+    const r = item.splitRects[d.index];
+    if (!r) return;
+    if (d.type === 'create'){
+      const x0 = Math.min(d.startSrcX, clampX), x1 = Math.max(d.startSrcX, clampX);
+      const y0 = Math.min(d.startSrcY, clampY), y1 = Math.max(d.startSrcY, clampY);
+      r.x = x0; r.y = y0; r.w = x1-x0; r.h = y1-y0;
+    } else if (d.type === 'move'){
+      const dx = clampX - d.startSrcX, dy = clampY - d.startSrcY;
+      r.x = Math.max(0, Math.min(item.img.width - d.orig.w, d.orig.x + dx));
+      r.y = Math.max(0, Math.min(item.img.height - d.orig.h, d.orig.y + dy));
+    } else if (d.type === 'resize'){
+      const o = d.orig;
+      let left = o.x, top = o.y, right = o.x+o.w, bottom = o.y+o.h;
+      if (d.corner === 'nw'){ left = clampX; top = clampY; }
+      else if (d.corner === 'ne'){ right = clampX; top = clampY; }
+      else if (d.corner === 'sw'){ left = clampX; bottom = clampY; }
+      else if (d.corner === 'se'){ right = clampX; bottom = clampY; }
+      r.x = Math.min(left,right); r.y = Math.min(top,bottom);
+      r.w = Math.abs(right-left); r.h = Math.abs(bottom-top);
+    }
+    render();
+  }
+
+  function splitPointerUp(){
+    const item = A();
+    if (item && ui.splitDrag && ui.splitDrag.type === 'create'){
+      const r = item.splitRects[ui.splitDrag.index];
+      if (r && (r.w < 6 || r.h < 6)) item.splitRects.splice(ui.splitDrag.index,1);
+    }
+    ui.splitDrag = null;
+    updateSplitStatus();
+    render();
+  }
+
+  function updateSplitStatus(){
+    const item = A();
+    const n = item ? (item.splitRects||[]).filter(r=>r.w>2 && r.h>2).length : 0;
+    document.getElementById('splitCount').innerHTML = `<b>${n}</b>`;
+    document.getElementById('doSplitBtn').disabled = n === 0;
+    if (ui.mode === 'split') updateDimsLabel();
+  }
+
+  function setSplitMode(on){
+    ui.mode = on ? 'split' : 'crop';
+    view.classList.toggle('split-mode', on);
+    const btn = document.getElementById('toggleSplit');
+    btn.classList.toggle('active', on);
+    btn.textContent = on ? '✅ Marking — click to finish' : '✂️ Mark regions on this image';
+    const hasItem = items.length > 0;
+    document.getElementById('fsRemove').disabled = on || !hasItem;
+    document.getElementById('fsCrop').disabled = on || !hasItem;
+    updateSplitStatus();
+    render();
+  }
+
+  document.getElementById('toggleSplit').addEventListener('click', ()=>{
+    if (!A()) return;
+    setSplitMode(ui.mode !== 'split');
+  });
+
+  document.getElementById('genGrid').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    const rows = Math.max(1, parseInt(document.getElementById('gridRows').value,10)||1);
+    const cols = Math.max(1, parseInt(document.getElementById('gridCols').value,10)||1);
+    const w = item.img.width, h = item.img.height;
+    const cellW = w/cols, cellH = h/rows;
+    const rects = [];
+    for (let r=0;r<rows;r++){
+      for (let c=0;c<cols;c++){
+        rects.push({x:c*cellW, y:r*cellH, w:cellW, h:cellH});
+      }
+    }
+    item.splitRects = rects;
+    if (ui.mode !== 'split') setSplitMode(true);
+    else { updateSplitStatus(); render(); }
+  });
+
+  document.getElementById('clearRegions').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    item.splitRects = [];
+    updateSplitStatus(); render();
+  });
+
+  document.getElementById('doSplitBtn').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    const rects = (item.splitRects||[]).filter(r=>r.w>2 && r.h>2);
+    if (!rects.length) return;
+
+    // reading order: group into rows by y-proximity, then left-to-right within each row
+    const sorted = [...rects].sort((a,b)=> a.y-b.y);
+    const rowTol = Math.max(4, (sorted.reduce((s,r)=>s+r.h,0)/sorted.length) * 0.5);
+    let rowIdx = -1, rowY = null;
+    const withRow = sorted.map(r=>{
+      if (rowY === null || r.y - rowY > rowTol){ rowY = r.y; rowIdx++; }
+      return {r, rowIdx};
+    });
+    withRow.sort((a,b)=> a.rowIdx - b.rowIdx || a.r.x - b.r.x);
+    const ordered = withRow.map(o=>o.r);
+
+    const baseName = item.name || 'sheet';
+    const newItems = [];
+    ordered.forEach((r,i)=>{
+      const sx = Math.max(0, Math.round(r.x)), sy = Math.max(0, Math.round(r.y));
+      const sw = Math.max(1, Math.min(item.srcCanvas.width - sx, Math.round(r.w)));
+      const sh = Math.max(1, Math.min(item.srcCanvas.height - sy, Math.round(r.h)));
+      const canvas = document.createElement('canvas');
+      canvas.width = sw; canvas.height = sh;
+      const c2 = canvas.getContext('2d', {willReadFrequently:true});
+      c2.drawImage(item.srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      const data = c2.getImageData(0,0,sw,sh);
+      const original = new Uint8ClampedArray(data.data);
+      const newItem = {
+        id: nextId++, name: `${baseName}-${i+1}`,
+        img: {width:sw, height:sh}, srcCanvas: canvas, srcCtx: c2, original,
+        zoom:1, panX:0, panY:0,
+        aspectW:1, aspectH:1,
+        brightness:100, contrast:100, saturate:100,
+        keyColor:null, splitRects:[]
+      };
+      newItem.zoom = fitZoomFor(newItem);
+      newItems.push(newItem);
+    });
+
+    const sheetIndex = activeIndex;
+    const removeSheet = document.getElementById('removeSheetAfterSplit').checked;
+    items.splice(sheetIndex+1, 0, ...newItems);
+    if (removeSheet) items.splice(sheetIndex,1);
+
+    setSplitMode(false);
+    const firstNewIndex = removeSheet ? sheetIndex : sheetIndex+1;
+    setActive(Math.max(0, Math.min(firstNewIndex, items.length-1)));
+    document.getElementById('splitStatus').textContent = `Split into ${newItems.length} image(s).`;
+  });
+
+  // ---- painting ----
+  function paintAt(viewPos, erase){
+    const item = A(); if (!item) return;
+    const frame = computeFrame(item);
+    const scale = currentScale(item, frame);
+    const srcPos = toSrc(item, frame, viewPos.x, viewPos.y);
+    const radiusSrc = (ui.brush/2) / scale;
+
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    const minX = Math.max(0, Math.floor(srcPos.x - radiusSrc));
+    const maxX = Math.min(w-1, Math.ceil(srcPos.x + radiusSrc));
+    const minY = Math.max(0, Math.floor(srcPos.y - radiusSrc));
+    const maxY = Math.min(h-1, Math.ceil(srcPos.y + radiusSrc));
+    if (maxX < minX || maxY < minY) return;
+
+    const bw = maxX-minX+1, bh = maxY-minY+1;
+    const imgData = item.srcCtx.getImageData(minX, minY, bw, bh);
+    const d = imgData.data;
+    const r2 = radiusSrc*radiusSrc;
+
+    for (let yy=0; yy<bh; yy++){
+      for (let xx=0; xx<bw; xx++){
+        const dx = (minX+xx)-srcPos.x, dy = (minY+yy)-srcPos.y;
+        if (dx*dx+dy*dy <= r2){
+          const idx = (yy*bw+xx)*4;
+          if (erase){ d[idx+3] = 0; }
+          else {
+            const origIdx = ((minY+yy)*w + (minX+xx))*4;
+            d[idx]=item.original[origIdx]; d[idx+1]=item.original[origIdx+1];
+            d[idx+2]=item.original[origIdx+2]; d[idx+3]=item.original[origIdx+3];
+          }
+        }
+      }
+    }
+    item.srcCtx.putImageData(imgData, minX, minY);
+    render();
+  }
+
+  // ---- eyedropper / wand ----
+  function sampleColorAt(item, sx, sy){
+    const x = Math.max(0, Math.min(item.srcCanvas.width-1, Math.round(sx)));
+    const y = Math.max(0, Math.min(item.srcCanvas.height-1, Math.round(sy)));
+    const d = item.srcCtx.getImageData(x,y,1,1).data;
+    return {r:d[0], g:d[1], b:d[2], a:d[3]};
+  }
+  function showSwatch(color){
+    const sw = document.getElementById('swatchInner');
+    sw.style.backgroundColor = (color.a === 0) ? 'transparent' : `rgb(${color.r},${color.g},${color.b})`;
+  }
+  function colorDist2(r1,g1,b1,r2,g2,b2){ const dr=r1-r2,dg=g1-g2,db=b1-b2; return dr*dr+dg*dg+db*db; }
+
+  function handleWandClick(viewPos){
+    const item = A(); if (!item) return;
+    const frame = computeFrame(item);
+    const srcPos = toSrc(item, frame, viewPos.x, viewPos.y);
+    const x = Math.round(srcPos.x), y = Math.round(srcPos.y);
+    if (x<0||y<0||x>=item.srcCanvas.width||y>=item.srcCanvas.height) return;
+    const color = sampleColorAt(item, x, y);
+    item.keyColor = color;
+    showSwatch(color);
+    removeColor(item, color, document.getElementById('globalKey').checked, [{x,y}]);
+  }
+
+  // Removes pixels close to `color`, with a soft feathered falloff band beyond
+  // the hard tolerance threshold so edges don't come out jagged. `seeds` is an
+  // array of {x,y} flood-fill starting points (ignored when global=true).
+  function removeColor(item, color, global, seeds){
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    const imgData = item.srcCtx.getImageData(0,0,w,h);
+    const d = imgData.data;
+    const tol = parseInt(document.getElementById('tolerance').value,10);
+    const feather = parseInt(document.getElementById('feather').value,10);
+    const maxDist2 = 3*255*255;
+    const thresh = (tol/100) * maxDist2;
+    const featherThresh = (Math.min(100,tol+feather)/100) * maxDist2;
+
+    function applyPixel(idx){
+      const dist2 = colorDist2(d[idx],d[idx+1],d[idx+2], color.r,color.g,color.b);
+      if (dist2 <= thresh){ d[idx+3] = 0; return true; }
+      if (dist2 <= featherThresh){
+        const t = (dist2-thresh)/Math.max(1,(featherThresh-thresh)); // 0 near thresh -> 1 near featherThresh
+        const newAlpha = Math.round(d[idx+3]*t);
+        if (newAlpha < d[idx+3]) d[idx+3] = newAlpha;
+        return true;
+      }
+      return false;
+    }
+
+    if (global){
+      for (let i=0;i<d.length;i+=4) applyPixel(i);
+    } else if (seeds && seeds.length) {
+      const visited = new Uint8Array(w*h);
+      const stack = [];
+      seeds.forEach(seed=>{
+        const p0 = seed.y*w+seed.x;
+        if (!visited[p0]){ visited[p0]=1; stack.push(p0); }
+      });
+      while (stack.length){
+        const p = stack.pop();
+        const py = (p/w)|0, px = p - py*w;
+        const idx = p*4;
+        if (applyPixel(idx)){
+          const neighbors = [[px-1,py],[px+1,py],[px,py-1],[px,py+1]];
+          for (const [nx,ny] of neighbors){
+            if (nx>=0 && ny>=0 && nx<w && ny<h){
+              const np = ny*w+nx;
+              if (!visited[np]){ visited[np]=1; stack.push(np); }
+            }
+          }
+        }
+      }
+    }
+    item.srcCtx.putImageData(imgData, 0, 0);
+    render();
+  }
+
+  // Auto-remove: samples many points around the full perimeter (not just the
+  // 4 corners) so gradient or multi-tone backgrounds get picked up too, then
+  // flood-fills from all of them in one pass.
+  document.getElementById('autoRemove').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    pushUndo(item);
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    const STEP = Math.max(4, Math.round(Math.min(w,h)/40));
+    const points = [];
+    for (let x=0; x<w; x+=STEP){ points.push([x,0]); points.push([x,h-1]); }
+    for (let y=0; y<h; y+=STEP){ points.push([0,y]); points.push([w-1,y]); }
+    // group seeds by similar sampled color so we don't flood-fill once per point
+    const groups = [];
+    points.forEach(([x,y])=>{
+      const c = sampleColorAt(item, x, y);
+      if (c.a === 0) return;
+      let g = groups.find(g => colorDist2(g.color.r,g.color.g,g.color.b, c.r,c.g,c.b) <= 900);
+      if (!g){ g = {color:c, seeds:[]}; groups.push(g); }
+      g.seeds.push({x,y});
+    });
+    groups.forEach(g => removeColor(item, g.color, false, g.seeds));
+  });
+
+  // Softens jagged / hard-cut alpha edges with a small box blur restricted to
+  // the alpha channel only (color channels are untouched), useful after both
+  // the AI cutout and manual chroma-key removal.
+  document.getElementById('softenEdges').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    pushUndo(item);
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    const imgData = item.srcCtx.getImageData(0,0,w,h);
+    const d = imgData.data;
+    const src = new Uint8ClampedArray(d); // read from original alpha, write to d
+    const R = 1; // 3x3 neighborhood
+    for (let y=0;y<h;y++){
+      for (let x=0;x<w;x++){
+        const idx = (y*w+x)*4;
+        const a0 = src[idx+3];
+        // only touch pixels near a transparency edge to keep interiors crisp
+        let edge = false;
+        for (let dy=-1; dy<=1 && !edge; dy++){
+          for (let dx=-1; dx<=1; dx++){
+            if (!dx && !dy) continue;
+            const nx=x+dx, ny=y+dy;
+            if (nx<0||ny<0||nx>=w||ny>=h) continue;
+            if (Math.abs(src[(ny*w+nx)*4+3]-a0) > 40){ edge = true; break; }
+          }
+        }
+        if (!edge) continue;
+        let sum=0, count=0;
+        for (let dy=-R; dy<=R; dy++){
+          for (let dx=-R; dx<=R; dx++){
+            const nx=x+dx, ny=y+dy;
+            if (nx<0||ny<0||nx>=w||ny>=h) continue;
+            sum += src[(ny*w+nx)*4+3]; count++;
+          }
+        }
+        d[idx+3] = Math.round(sum/count);
+      }
+    }
+    item.srcCtx.putImageData(imgData, 0, 0);
+    render();
+  });
+
+  document.getElementById('undoRemove').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    if (popUndo(item)) render();
+    else setAiStatus('Nothing to undo for this image.');
+  });
+
+  document.getElementById('resetImage').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    pushUndo(item);
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    const imgData = new ImageData(new Uint8ClampedArray(item.original), w, h);
+    item.srcCtx.putImageData(imgData, 0, 0);
+    render();
+  });
+
+  document.getElementById('tolerance').addEventListener('input', (e)=>{ ui.tolerance = parseInt(e.target.value,10); });
+  document.getElementById('feather').addEventListener('input', (e)=>{ ui.feather = parseInt(e.target.value,10); });
+  document.getElementById('brush').addEventListener('input', (e)=>{ ui.brush = parseInt(e.target.value,10); });
+
+  // ---- AI background removal (@imgly/background-removal, runs fully client-side) ----
+  const BGREMOVAL_VERSION = '1.5.8';
+  const BGREMOVAL_DIST = `https://cdn.jsdelivr.net/npm/@imgly/background-removal@${BGREMOVAL_VERSION}/dist/`;
+  const BGREMOVAL_CDN = BGREMOVAL_DIST + 'index.mjs';
+  let bgRemovalModulePromise = null;
+  function loadBgRemoval(){
+    if (!bgRemovalModulePromise) bgRemovalModulePromise = import(BGREMOVAL_CDN);
+    return bgRemovalModulePromise;
+  }
+  // The CDN build exposes both a default export and a named `removeBackground`
+  // export depending on how the bundler/CDN wraps it — support either.
+  function resolveRemoveBgFn(moduleRef){
+    const fn = (typeof moduleRef.default === 'function') ? moduleRef.default
+      : (typeof moduleRef.removeBackground === 'function') ? moduleRef.removeBackground
+      : (moduleRef.default && typeof moduleRef.default.removeBackground === 'function') ? moduleRef.default.removeBackground
+      : null;
+    if (!fn) throw new Error('Could not find a removeBackground function on the loaded module.');
+    return fn;
+  }
+  function setAiStatus(msg){ document.getElementById('aiStatus').textContent = msg || ''; }
+
+  function itemSourceBlob(item){
+    // Run the AI model on the untouched original image, not on a partially
+    // erased canvas, since transparent holes can confuse the segmentation.
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(item.original), w, h), 0, 0);
+    return new Promise(resolve => c.toBlob(resolve, 'image/png'));
+  }
+
+  async function aiRemoveOne(item, removeBgFn){
+    const blob = await itemSourceBlob(item);
+    const resultBlob = await removeBgFn(blob, {
+      publicPath: BGREMOVAL_DIST,
+      output: { format: 'image/png' },
+      progress: (key, current, total) => {
+        if (total) setAiStatus(`Downloading model… ${Math.round(current/total*100)}%`);
+      }
+    });
+    const url = URL.createObjectURL(resultBlob);
+    const img = await new Promise((resolve,reject)=>{
+      const im = new Image();
+      im.onload = ()=>resolve(im);
+      im.onerror = reject;
+      im.src = url;
+    });
+    pushUndo(item);
+    const w = item.srcCanvas.width, h = item.srcCanvas.height;
+    item.srcCtx.clearRect(0,0,w,h);
+    item.srcCtx.drawImage(img, 0, 0, w, h);
+    URL.revokeObjectURL(url);
+  }
+
+  document.getElementById('aiRemove').addEventListener('click', async ()=>{
+    const startItem = A(); if (!startItem) return;
+    if (location.protocol === 'file:'){
+      setAiStatus('AI removal needs the page to be served over http(s) — it can\'t run when the file is opened directly (file://). Host it (e.g. GitHub Pages) and try again. The manual tools below still work here.');
+      return;
+    }
+    const applyAll = document.getElementById('aiApplyAll').checked;
+    const targets = applyAll ? items.slice() : [startItem];
+    const btn = document.getElementById('aiRemove');
+    btn.disabled = true;
+    document.querySelectorAll('#fsRemove button, #fsRemove input').forEach(el=>el.disabled = true);
+    try{
+      setAiStatus('Loading AI model…');
+      const mod = await loadBgRemoval();
+      const removeBgFn = resolveRemoveBgFn(mod);
+      for (let i=0;i<targets.length;i++){
+        setAiStatus(`Processing image ${i+1} of ${targets.length}…`);
+        await aiRemoveOne(targets[i], removeBgFn);
+        if (targets[i] === A()) render(); else refreshActiveThumb(targets[i]);
+      }
+      setAiStatus(`Done — background removed on ${targets.length} image${targets.length>1?'s':''}.`);
+      setTimeout(()=>setAiStatus(''), 4000);
+    } catch(err){
+      console.error(err);
+      setAiStatus('AI removal failed (offline, or the model CDN is blocked by your network/browser). You can still use the manual tools below.');
+    } finally {
+      btn.disabled = false;
+      document.querySelectorAll('#fsRemove button, #fsRemove input').forEach(el=>el.disabled = false);
+      render();
+    }
+  });
+
+  window.addEventListener('keydown', (e)=>{
+    if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='z'){
+      const item = A(); if (!item) return;
+      if (document.activeElement && ['INPUT','TEXTAREA'].includes(document.activeElement.tagName)) return;
+      e.preventDefault();
+      if (popUndo(item)) render();
+    }
+  });
+
+  // ---- aspect ratio ----
+  const customRow = document.getElementById('customRow');
+  document.querySelectorAll('.ar').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const item = A(); if (!item) return;
+      document.querySelectorAll('.ar').forEach(b=>b.classList.remove('active'));
+      btn.classList.add('active');
+      const val = btn.dataset.ar;
+      if (val === 'custom'){
+        customRow.style.display = 'flex';
+        item.aspectW = parseFloat(document.getElementById('customW').value)||1;
+        item.aspectH = parseFloat(document.getElementById('customH').value)||1;
+      } else {
+        customRow.style.display = 'none';
+        const [w,h] = val.split(':').map(Number);
+        item.aspectW = w; item.aspectH = h;
+      }
+      item.panX = 0; item.panY = 0;
+      item.zoom = fitZoomFor(item);
+      updateZoomRange();
+      render();
+    });
+  });
+  ['customW','customH'].forEach(id=>{
+    document.getElementById(id).addEventListener('input', ()=>{
+      const item = A(); if (!item) return;
+      item.aspectW = parseFloat(document.getElementById('customW').value)||1;
+      item.aspectH = parseFloat(document.getElementById('customH').value)||1;
+      item.zoom = fitZoomFor(item);
+      updateZoomRange();
+      render();
+    });
+  });
+  document.getElementById('applyAspectAll').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    items.forEach(it=>{
+      it.aspectW = item.aspectW; it.aspectH = item.aspectH; it.panX=0; it.panY=0;
+      it.zoom = fitZoomFor(it);
+    });
+    updateZoomRange();
+    render();
+  });
+
+  document.getElementById('zoom').addEventListener('input', (e)=>{
+    const item = A(); if (!item) return;
+    item.zoom = parseFloat(e.target.value); render();
+  });
+  document.getElementById('centerView').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    item.panX = 0; item.panY = 0; item.zoom = fitZoomFor(item);
+    updateZoomRange(); render();
+  });
+
+  // ---- adjustments ----
+  function bindAdjust(id, key){
+    document.getElementById(id).addEventListener('input', (e)=>{
+      const item = A(); if (!item) return;
+      item[key] = parseFloat(e.target.value); render();
+    });
+  }
+  bindAdjust('brightness','brightness'); bindAdjust('contrast','contrast'); bindAdjust('saturate','saturate');
+  document.getElementById('resetAdjust').addEventListener('click', ()=>{
+    const item = A(); if (!item) return;
+    item.brightness=100; item.contrast=100; item.saturate=100;
+    document.getElementById('brightness').value=100;
+    document.getElementById('contrast').value=100;
+    document.getElementById('saturate').value=100;
+    render();
+  });
+
+  // ---- format/quality ----
+  const formatSel = document.getElementById('format');
+  const qualityRow = document.getElementById('qualityRow');
+  formatSel.addEventListener('change', ()=>{ qualityRow.style.display = formatSel.value==='image/webp' ? 'flex' : 'none'; });
+
+  // ---- export helpers ----
+  function renderItemToCanvas(item){
+    const frame = computeFrame(item);
+    const srcTopLeft = toSrc(item, frame, frame.x, frame.y);
+    const srcBotRight = toSrc(item, frame, frame.x+frame.w, frame.y+frame.h);
+    const sx = srcTopLeft.x, sy = srcTopLeft.y;
+    const sw = srcBotRight.x - srcTopLeft.x, sh = srcBotRight.y - srcTopLeft.y;
+    const {w:outW, h:outH} = outputSize(item);
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = outW; outCanvas.height = outH;
+    const outCtx = outCanvas.getContext('2d');
+    outCtx.clearRect(0,0,outW,outH);
+    outCtx.imageSmoothingQuality = 'high';
+    outCtx.save();
+    outCtx.filter = filterString(item);
+    outCtx.drawImage(item.srcCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+    outCtx.restore();
+    return { canvas: outCanvas, outW, outH };
+  }
+  function blobFromCanvas(canvas, format, quality){
+    return new Promise(resolve=>canvas.toBlob(b=>resolve(b), format, quality));
+  }
+
+  document.getElementById('exportOne').addEventListener('click', async ()=>{
+    const item = A(); if (!item) return;
+    const { canvas, outW, outH } = renderItemToCanvas(item);
+    const format = formatSel.value;
+    const quality = format==='image/webp' ? parseInt(document.getElementById('quality').value,10)/100 : undefined;
+    const blob = await blobFromCanvas(canvas, format, quality);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.getElementById('downloadLink');
+    a.href = url;
+    a.download = `${item.name || 'sticker'}-${outW}x${outH}.${format==='image/webp'?'webp':'png'}`;
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(url), 4000);
+  });
+
+  document.getElementById('exportAll').addEventListener('click', async ()=>{
+    if (!items.length) return;
+    const status = document.getElementById('exportStatus');
+    const format = formatSel.value;
+    const quality = format==='image/webp' ? parseInt(document.getElementById('quality').value,10)/100 : undefined;
+    const ext = format==='image/webp' ? 'webp' : 'png';
+
+    if (typeof JSZip === 'undefined'){
+      status.textContent = 'ZIP library unavailable offline — downloading files one by one instead.';
+      for (let i=0;i<items.length;i++){
+        const item = items[i];
+        const { canvas, outW, outH } = renderItemToCanvas(item);
+        const blob = await blobFromCanvas(canvas, format, quality);
+        const url = URL.createObjectURL(blob);
+        const a = document.getElementById('downloadLink');
+        a.href = url; a.download = `${item.name||('sticker-'+(i+1))}-${outW}x${outH}.${ext}`;
+        a.click();
+        await new Promise(r=>setTimeout(r, 400));
+        URL.revokeObjectURL(url);
+      }
+      status.textContent = `Downloaded ${items.length} file(s) individually.`;
+      return;
+    }
+
+    status.textContent = `Rendering ${items.length} image(s)…`;
+    const zip = new JSZip();
+    const used = {};
+    for (let i=0;i<items.length;i++){
+      const item = items[i];
+      const { canvas, outW, outH } = renderItemToCanvas(item);
+      const blob = await blobFromCanvas(canvas, format, quality);
+      let base = (item.name || `sticker-${i+1}`).replace(/[^a-z0-9_\-]+/gi,'_');
+      let name = `${base}-${outW}x${outH}.${ext}`;
+      if (used[name] !== undefined){ used[name]++; name = `${base}-${outW}x${outH}_${used[name]}.${ext}`; }
+      else used[name] = 0;
+      zip.file(name, blob);
+      status.textContent = `Rendered ${i+1} of ${items.length}…`;
+    }
+    status.textContent = 'Zipping…';
+    const zipBlob = await zip.generateAsync({type:'blob'});
+    const url = URL.createObjectURL(zipBlob);
+    const a = document.getElementById('downloadLink');
+    a.href = url; a.download = `stickers-${items.length}.zip`;
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(url), 4000);
+    status.textContent = `Done — ${items.length} sticker(s) zipped.`;
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
