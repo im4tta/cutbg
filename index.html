@@ -3,322 +3,717 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sticker Cropper — batch PNG/WEBP, 512px, transparent, sheet splitter</title>
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Free in-browser sticker maker: drop an image, remove the background with one click, crop it and download transparent 512px PNG or WEBP stickers. Nothing is uploaded.">
+<title>Sticker Cropper — one-click background removal, 512px transparent stickers</title>
+<script>
+  // Resolve the theme before the first paint (no flash of the wrong theme).
+  (function(){
+    var pref = 'auto';
+    try { pref = localStorage.getItem('stickercropper.theme') || 'auto'; } catch(e){}
+    var dark = (pref === 'dark') || (pref === 'auto' &&
+      window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.documentElement.dataset.themePref = pref;
+  })();
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<!-- @imgly/background-removal keeps onnxruntime-web as a *peer* dependency and imports
+     it by bare specifier ("onnxruntime-web"). Without this map the browser cannot
+     resolve that specifier and every AI cutout fails with
+     "Failed to resolve module specifier 'onnxruntime-web'".
+     The version is the one pinned by @imgly/background-removal@1.5.8's peerDependencies. -->
+<script type="importmap">
+{
+  "imports": {
+    "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0-dev.20250114-228dd16893/dist/ort.bundle.min.mjs",
+    "onnxruntime-web/webgpu": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0-dev.20250114-228dd16893/dist/ort.webgpu.bundle.min.mjs"
+  }
+}
+</script>
 <style>
-  :root{
-    --bg-app: #e9eaec;
-    --bg-panel: #f6f7f8;
-    --bg-canvas: #d7d9dc;
-    --ink: #1c1e21;
-    --ink-soft: #5b5f66;
-    --line: #d2d4d8;
-    --accent: #6a4cff;
-    --accent-soft: #efe9ff;
-    --accent-ink: #ffffff;
-    --danger: #d64545;
-    --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+  /* ---------- tokens ----------
+     Light is the default. A tiny inline script in <head> resolves the saved
+     preference (light / dark / follow the OS) into html[data-theme] before the
+     first paint, so there is no flash and no duplicated dark rule set. */
+  :root, :root[data-theme="light"]{
+    color-scheme:light;
+    --bg:#eceef3;
+    --panel:#ffffff;
+    --panel-2:#f6f7fb;
+    --stage:#e4e7ee;
+    --stage-dot:rgba(19,22,32,.07);
+    --ink:#14161a;
+    --ink-2:#5b616d;
+    --ink-3:#8c929e;
+    --line:#e3e6ec;
+    --line-2:#cfd4dd;
+    --accent:#5b4bff;
+    --accent-2:#a855f7;
+    --accent-soft:#efecff;
+    --on-accent:#ffffff;
+    --ok:#0f9d58;
+    --danger:#e14343;
+    /* preview surface: transparency checker, dimmed area outside the crop frame */
+    --chk-a:#ffffff;
+    --chk-b:#eaecf1;
+    --canvas-bg:#f4f5f8;
+    --canvas-dim:rgba(24,27,36,.42);
+    --canvas-edge:rgba(24,27,36,.18);
+    --r:12px;
+    --r-sm:8px;
+    --sh-1:0 1px 2px rgba(18,20,28,.05), 0 1px 3px rgba(18,20,28,.06);
+    --sh-2:0 12px 34px rgba(18,20,28,.14);
+    --mono:ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans:-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    --topbar-h:60px;
   }
-  *{box-sizing:border-box;}
-  html,body{margin:0;height:100%;background:var(--bg-app);color:var(--ink);font-family:var(--sans);}
-  .app{display:flex;flex-direction:column;height:100%;}
-  header{
-    padding:14px 20px;border-bottom:1px solid var(--line);
-    display:flex;align-items:baseline;gap:10px;background:var(--bg-panel);flex-shrink:0;
+  :root[data-theme="dark"]{
+    color-scheme:dark;
+    --bg:#14161b; --panel:#1b1e25; --panel-2:#20242c;
+    --stage:#0e1014; --stage-dot:rgba(255,255,255,.05);
+    --ink:#eef0f4; --ink-2:#a4abb8; --ink-3:#7b828f;
+    --line:#2b303a; --line-2:#3a4150;
+    --accent:#7c6cff; --accent-2:#c084fc; --accent-soft:#262244; --on-accent:#ffffff;
+    --chk-a:#262a33; --chk-b:#1e222a;
+    --canvas-bg:#1a1d24;
+    --canvas-dim:rgba(6,7,10,.58);
+    --canvas-edge:rgba(255,255,255,.16);
+    --sh-1:0 1px 2px rgba(0,0,0,.4); --sh-2:0 12px 34px rgba(0,0,0,.45);
   }
-  header h1{font-size:15px;font-weight:700;margin:0;letter-spacing:.2px;}
-  header span{font-size:12px;color:var(--ink-soft);font-family:var(--mono);}
 
+  *{box-sizing:border-box;}
+  html,body{margin:0;height:100%;}
+  body{
+    background:var(--bg);color:var(--ink);font-family:var(--sans);
+    font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased;
+  }
+  .app{display:flex;flex-direction:column;height:100%;min-height:0;}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px;}
+  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;}
+
+  /* ---------- top bar ---------- */
+  .topbar{
+    flex:0 0 auto;height:var(--topbar-h);display:flex;align-items:center;gap:14px;
+    padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line);
+    position:relative;z-index:20;
+  }
+  .brand{display:flex;align-items:center;gap:10px;min-width:0;}
+  .logo{
+    width:32px;height:32px;flex:0 0 auto;border-radius:9px;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;font-size:16px;
+    box-shadow:var(--sh-1);
+  }
+  .brand h1{font-size:15px;font-weight:750;margin:0;letter-spacing:-.15px;white-space:nowrap;}
+  .brand .tagline{margin:0;font-size:11.5px;color:var(--ink-3);white-space:nowrap;}
+  .spacer{flex:1 1 auto;}
+  .topbar-actions{display:flex;align-items:center;gap:8px;}
+
+  /* indeterminate progress line while the AI model works */
+  .progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;display:none;}
+  body.busy .progress{display:block;}
+  .progress::after{
+    content:"";position:absolute;inset:0;width:35%;
+    background:linear-gradient(90deg,transparent,var(--accent),var(--accent-2),transparent);
+    animation:slide 1.1s linear infinite;
+  }
+  @keyframes slide{from{transform:translateX(-120%)}to{transform:translateX(320%)}}
+
+  /* ---------- buttons & controls ---------- */
+  button{
+    font:600 13px/1.2 var(--sans);padding:9px 13px;border-radius:var(--r-sm);
+    border:1px solid var(--line-2);background:var(--panel);color:var(--ink);
+    cursor:pointer;transition:background .12s,border-color .12s,color .12s,transform .06s;
+    display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  }
+  button:hover{border-color:var(--accent);color:var(--accent);}
+  button:active{transform:translateY(1px);}
+  button.primary{
+    background:linear-gradient(135deg,var(--accent),var(--accent-2));
+    border-color:transparent;color:var(--on-accent);box-shadow:var(--sh-1);
+  }
+  button.primary:hover{color:var(--on-accent);filter:brightness(1.07);}
+  button.ghost{background:var(--panel-2);}
+  button.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);}
+  button.full{width:100%;}
+  button.danger:hover{border-color:var(--danger);color:var(--danger);}
+  button.icon{width:34px;height:34px;padding:0;border-radius:50%;font-size:14px;}
+  button:disabled{opacity:.42;cursor:not-allowed;transform:none;}
+  button:disabled:hover{border-color:var(--line-2);color:var(--ink);filter:none;}
+  button .sub{font-weight:500;font-size:11px;opacity:.85;}
+
+  .btn-xl{flex-direction:column;gap:2px;padding:13px;font-size:14.5px;}
+
+  input[type=range]{flex:1 1 auto;min-width:0;accent-color:var(--accent);height:20px;}
+  input[type=number]{
+    width:58px;font-family:var(--mono);font-size:12px;padding:5px 6px;
+    border:1px solid var(--line-2);border-radius:6px;background:var(--panel);color:var(--ink);
+  }
+  select{
+    font:500 13px var(--sans);padding:8px 9px;border:1px solid var(--line-2);
+    border-radius:var(--r-sm);background:var(--panel);color:var(--ink);width:100%;
+  }
+  label{font-size:12.5px;color:var(--ink);}
+  input[type=checkbox]{accent-color:var(--accent);width:15px;height:15px;}
+
+  .switch{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);cursor:pointer;
+    padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);white-space:nowrap;}
+  .switch input{margin:0;}
+  body.pro-on .switch{border-color:var(--accent);color:var(--accent);background:var(--accent-soft);}
+
+  /* ---------- filmstrip ---------- */
   .filmstrip{
-    flex-shrink:0;display:flex;gap:10px;align-items:center;padding:12px 20px;
-    background:var(--bg-panel);border-bottom:1px solid var(--line);overflow-x:auto;
+    flex:0 0 auto;display:flex;gap:9px;align-items:center;padding:10px 16px;
+    background:var(--panel-2);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:thin;
   }
   .thumb{
-    position:relative;width:64px;height:64px;flex-shrink:0;border-radius:6px;overflow:hidden;
-    border:2px solid var(--line);cursor:pointer;background:#fff;
+    position:relative;width:64px;height:64px;flex:0 0 auto;border-radius:9px;overflow:hidden;
+    border:2px solid var(--line-2);cursor:pointer;background:var(--panel);transition:.12s;
   }
-  .thumb.active{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft);}
+  .thumb:hover{border-color:var(--accent);}
+  .thumb.active{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);}
   .thumb canvas{width:100%;height:100%;display:block;}
   .thumb .del{
-    position:absolute;top:2px;right:2px;width:16px;height:16px;border-radius:50%;
-    background:rgba(20,20,24,.65);color:#fff;font-size:10px;line-height:16px;text-align:center;
-    cursor:pointer;border:none;padding:0;
+    position:absolute;top:3px;right:3px;width:18px;height:18px;border-radius:50%;
+    background:rgba(12,14,20,.7);color:#fff;font-size:11px;line-height:1;text-align:center;
+    cursor:pointer;border:none;padding:0;opacity:0;transition:.12s;
   }
+  .thumb:hover .del,.thumb.active .del{opacity:1;}
+  .thumb .del:hover{background:var(--danger);color:#fff;}
   .thumb .idx{
-    position:absolute;bottom:2px;left:3px;font-size:9px;color:#fff;font-family:var(--mono);
-    text-shadow:0 1px 2px rgba(0,0,0,.8);
+    position:absolute;bottom:2px;left:4px;font-size:9px;color:#fff;font-family:var(--mono);
+    text-shadow:0 1px 3px rgba(0,0,0,.9);
   }
   .thumb-add{
-    width:64px;height:64px;flex-shrink:0;border-radius:6px;border:2px dashed var(--line);
-    display:flex;align-items:center;justify-content:center;cursor:pointer;background:#fff;
-    color:var(--ink-soft);font-size:22px;font-weight:300;
+    width:64px;height:64px;flex:0 0 auto;border-radius:9px;border:2px dashed var(--line-2);
+    display:flex;align-items:center;justify-content:center;cursor:pointer;background:var(--panel);
+    color:var(--ink-3);font-size:24px;font-weight:300;transition:.12s;
   }
-  .thumb-add:hover{border-color:var(--accent);color:var(--accent);}
-  .filmstrip-empty{font-size:12px;color:var(--ink-soft);}
+  .thumb-add:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft);}
+  .filmstrip-empty{font-size:12px;color:var(--ink-3);}
 
-  .main{flex:1;display:flex;min-height:0;}
+  /* ---------- layout ---------- */
+  .main{flex:1 1 auto;display:flex;min-height:0;}
   .stage{
-    flex:1;display:flex;align-items:center;justify-content:center;
-    background:var(--bg-canvas);position:relative;overflow:auto;padding:24px;
+    flex:1 1 auto;display:flex;position:relative;overflow:auto;padding:20px;min-width:0;
+    background-color:var(--stage);
+    background-image:radial-gradient(var(--stage-dot) 1px, transparent 1px);
+    background-size:24px 24px;background-position:-1px -1px;
   }
-  .canvas-shell{position:relative;box-shadow:0 1px 3px rgba(0,0,0,.15), 0 8px 30px rgba(0,0,0,.10);border-radius:4px;overflow:hidden;background:#fff;}
-  canvas#view{display:block;touch-action:none;cursor:grab;}
+  /* margin:auto (not align-items) keeps the square reachable when it overflows */
+  /* stays square and grows to whatever the window can actually show
+     (195px ≈ top bar + filmstrip + stage padding) */
+  .canvas-shell{
+    position:relative;margin:auto;flex:0 0 auto;
+    width:min(100%, 660px, max(240px, calc(100vh - 195px)));
+    aspect-ratio:1/1;
+    border-radius:var(--r);overflow:hidden;background:var(--canvas-bg);box-shadow:var(--sh-2);
+  }
+  /* hairline ring above the canvas so the preview reads as a surface, not a hole */
+  .canvas-shell::after{
+    content:"";position:absolute;inset:0;z-index:2;pointer-events:none;
+    border-radius:var(--r);box-shadow:inset 0 0 0 1px var(--canvas-edge);
+  }
+  canvas#view{display:block;width:100%;height:100%;touch-action:none;cursor:grab;}
   canvas#view.tool-erase, canvas#view.tool-restore{cursor:crosshair;}
   canvas#view.tool-wand{cursor:copy;}
   canvas#view.dragging{cursor:grabbing;}
   canvas#view.split-mode{cursor:crosshair;}
+
+  /* floating hint over the canvas */
+  .stage-hint{
+    position:absolute;left:50%;transform:translateX(-50%);bottom:14px;
+    background:rgba(12,14,20,.78);color:#fff;font-size:11.5px;padding:6px 12px;border-radius:999px;
+    pointer-events:none;backdrop-filter:blur(6px);white-space:nowrap;max-width:92%;overflow:hidden;text-overflow:ellipsis;
+  }
+  .stage-hint:empty{display:none;}
+
+  /* ---------- hero / dropzone ---------- */
   .dropzone{
-    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
-    flex-direction:column;gap:10px;background:rgba(255,255,255,.96);
-    border:2px dashed var(--line);z-index:5;border-radius:4px;
+    position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:16px;padding:24px;overflow:auto;
+    background:var(--panel);text-align:center;
   }
   .dropzone.hidden{display:none;}
-  .dropzone p{margin:0;color:var(--ink-soft);font-size:13px;text-align:center;max-width:240px;}
+  .hero-kicker{
+    font-size:11px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;color:var(--accent);
+    background:var(--accent-soft);padding:5px 11px;border-radius:999px;
+  }
+  .dropzone h2{margin:0;font-size:clamp(19px,2.4vw,26px);font-weight:750;letter-spacing:-.4px;max-width:22ch;}
+  .dropzone h2 em{font-style:normal;background:linear-gradient(135deg,var(--accent),var(--accent-2));-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .steps{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:0;padding:0;list-style:none;}
+  .steps li{
+    display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2);
+    background:var(--panel-2);border:1px solid var(--line);padding:8px 12px;border-radius:999px;
+  }
+  .steps b{
+    width:18px;height:18px;border-radius:50%;background:var(--accent);color:#fff;
+    font-size:10.5px;display:grid;place-items:center;flex:0 0 auto;
+  }
+  .drop-note{margin:0;font-size:12px;color:var(--ink-3);max-width:38ch;}
+  .drop-note kbd{
+    font-family:var(--mono);font-size:11px;background:var(--panel-2);border:1px solid var(--line-2);
+    border-bottom-width:2px;border-radius:5px;padding:1px 5px;color:var(--ink-2);
+  }
+  .trust{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;font-size:11.5px;color:var(--ink-3);}
+  .trust span{display:inline-flex;align-items:center;gap:5px;}
+
+  /* ---------- side panel ---------- */
   .panel{
-    width:308px;flex-shrink:0;background:var(--bg-panel);border-left:1px solid var(--line);
-    overflow-y:auto;padding:0 0 24px 0;
+    width:330px;flex:0 0 330px;background:var(--panel);border-left:1px solid var(--line);
+    overflow-y:auto;display:flex;flex-direction:column;scrollbar-width:thin;
   }
-  fieldset{border:none;margin:0;padding:16px 18px;border-bottom:1px solid var(--line);}
+  .acc{border-bottom:1px solid var(--line);}
+  .acc-head{
+    width:100%;border:0;background:none;border-radius:0;padding:13px 16px;
+    display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700;color:var(--ink);
+    text-align:left;
+  }
+  .acc-head:hover{background:var(--panel-2);color:var(--ink);}
+  .acc-head .ico{font-size:15px;width:20px;text-align:center;flex:0 0 auto;}
+  .acc-head .caret{margin-left:auto;color:var(--ink-3);font-size:10px;transition:transform .15s;}
+  .acc.open .acc-head .caret{transform:rotate(180deg);}
+  .acc-head .tag{
+    font-size:9.5px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;
+    color:var(--accent);background:var(--accent-soft);padding:2px 6px;border-radius:5px;
+  }
+  fieldset{border:0;margin:0;padding:0 16px 16px;display:none;}
+  .acc.open fieldset{display:block;}
   fieldset:disabled{opacity:.45;}
-  legend{
-    font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;
-    color:var(--ink-soft);padding:0 0 10px 0;display:flex;align-items:center;gap:6px;width:100%;
-  }
-  .row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px;}
+  .acc:has(fieldset:disabled) .acc-head{color:var(--ink-3);}
+
+  .row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;}
   .row:last-child{margin-bottom:0;}
-  label{font-size:12.5px;color:var(--ink);}
-  .hint{font-size:11px;color:var(--ink-soft);line-height:1.5;margin:0 0 10px 0;}
-  input[type=range]{flex:1;accent-color:var(--accent);}
-  input[type=number]{width:56px;font-family:var(--mono);font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);}
-  select{font-size:12.5px;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink);width:100%;}
-  .btnrow{display:flex;gap:8px;flex-wrap:wrap;}
-  button{
-    font-family:var(--sans);font-size:12.5px;font-weight:600;padding:8px 12px;border-radius:5px;
-    border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;transition:.12s;
+  .row > label{flex:0 0 auto;min-width:84px;}
+  .val{
+    font-family:var(--mono);font-size:11px;color:var(--ink-2);background:var(--panel-2);
+    border:1px solid var(--line);border-radius:5px;padding:2px 5px;min-width:46px;text-align:center;flex:0 0 auto;
   }
-  button:hover{border-color:var(--accent);color:var(--accent);}
-  button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);}
-  button.primary:hover{opacity:.92;color:var(--accent-ink);}
-  button.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);}
-  button.full{width:100%;}
-  button.danger:hover{border-color:var(--danger);color:var(--danger);}
-  button:disabled{opacity:.4;cursor:not-allowed;}
-  button:disabled:hover{border-color:var(--line);color:var(--ink);}
-  .toolgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+  .hint{font-size:11.5px;color:var(--ink-2);line-height:1.55;margin:0 0 11px;}
+  .btnrow{display:flex;gap:8px;flex-wrap:wrap;}
+  .btnrow > button{flex:1 1 0;min-width:0;}
+  .stack{display:flex;flex-direction:column;gap:8px;}
+  .check{display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--ink-2);margin:8px 0;}
+  .check label{font-size:12px;color:var(--ink-2);cursor:pointer;}
+  .toolgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;}
+  .toolgrid button{padding:10px 6px;font-size:12px;}
   .swatch{
-    width:22px;height:22px;border-radius:4px;border:1px solid var(--line);flex-shrink:0;
-    background-image:linear-gradient(45deg,#ccc 25%,transparent 25%),linear-gradient(-45deg,#ccc 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#ccc 75%),linear-gradient(-45deg,transparent 75%,#ccc 75%);
+    width:24px;height:24px;border-radius:6px;border:1px solid var(--line-2);flex:0 0 auto;
+    background-color:var(--chk-a);
+    background-image:linear-gradient(45deg,var(--chk-b) 25%,transparent 25%),linear-gradient(-45deg,var(--chk-b) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,var(--chk-b) 75%),linear-gradient(-45deg,transparent 75%,var(--chk-b) 75%);
     background-size:8px 8px;background-position:0 0,0 4px,4px -4px,-4px 0;
   }
-  .aspectgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px;}
-  .aspectgrid button{padding:7px 4px;font-size:11px;}
-  .dims{font-family:var(--mono);font-size:12px;color:var(--ink-soft);}
+  .aspectgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:11px;}
+  .aspectgrid button{padding:8px 4px;font-size:11.5px;}
+  .dims{font-family:var(--mono);font-size:12px;color:var(--ink-2);}
   .dims b{color:var(--ink);}
-  .checkbox-row{display:flex;align-items:center;gap:7px;}
-  .checkbox-row input{accent-color:var(--accent);}
   .file-input{display:none;}
-  .exportbar{display:flex;gap:8px;}
-  .exportbar select{flex:1;}
   a.download-link{display:none;}
-  .credit{font-size:10.5px;color:var(--ink-soft);padding:12px 18px 0;}
-  .apply-all{font-size:11px;color:var(--accent);cursor:pointer;text-decoration:underline;background:none;border:none;padding:0;font-weight:600;}
-  .status{font-size:11.5px;color:var(--ink-soft);margin-top:8px;}
+  .link-btn{
+    font-size:11.5px;color:var(--accent);cursor:pointer;text-decoration:underline;
+    background:none;border:0;padding:0;font-weight:600;
+  }
+  .link-btn:hover{color:var(--accent-2);}
+  .status{font-size:11.5px;color:var(--ink-2);margin-top:9px;}
+  .status:empty{display:none;}
+  details.more{border-top:1px solid var(--line);margin-top:14px;padding-top:12px;}
+  details.more > summary{
+    font-size:12px;font-weight:700;color:var(--ink-2);cursor:pointer;list-style:none;
+    display:flex;align-items:center;gap:7px;
+  }
+  details.more > summary::-webkit-details-marker{display:none;}
+  details.more > summary::before{content:"▸";font-size:10px;color:var(--ink-3);}
+  details.more[open] > summary::before{content:"▾";}
+  details.more > summary:hover{color:var(--accent);}
+  .more-body{padding-top:12px;}
+
+  /* sticky export footer */
+  .panel-foot{
+    margin-top:auto;position:sticky;bottom:0;background:var(--panel);
+    border-top:1px solid var(--line);box-shadow:0 -6px 18px rgba(18,20,28,.05);
+  }
+  .panel-foot .acc-head{cursor:default;}
+  .panel-foot fieldset{display:block;padding-top:0;}
+  .exportbar{display:flex;gap:8px;align-items:center;margin:0 0 10px;}
+
+  .credit{font-size:10.5px;color:var(--ink-3);padding:12px 16px 18px;line-height:1.5;}
+  .credit a{color:var(--ink-2);}
+
+  /* pro-only bits */
+  [data-pro]{display:none !important;}
+  body.pro-on [data-pro]{display:revert !important;}
+  body.pro-on .acc[data-pro]{display:block !important;}
+
+  /* ---------- toasts ---------- */
+  .toasts{
+    position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60;
+    display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;max-width:min(92vw,460px);
+  }
+  .toast{
+    background:rgba(16,18,26,.92);color:#fff;font-size:12.5px;padding:10px 15px;border-radius:999px;
+    box-shadow:var(--sh-2);backdrop-filter:blur(8px);animation:pop .18s ease-out;text-align:center;
+  }
+  .toast.out{opacity:0;transform:translateY(6px);transition:.25s;}
+  @keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+  /* ---------- drag overlay ---------- */
+  .dragveil{
+    position:fixed;inset:0;z-index:80;display:none;place-items:center;
+    background:rgba(91,75,255,.12);backdrop-filter:blur(2px);
+  }
+  body.dropping .dragveil{display:grid;}
+  .dragveil div{
+    background:var(--panel);border:2px dashed var(--accent);color:var(--accent);
+    font-weight:700;font-size:15px;padding:22px 30px;border-radius:var(--r);box-shadow:var(--sh-2);
+  }
+
+  /* ---------- help dialog ---------- */
+  dialog#help{
+    border:0;border-radius:var(--r);padding:0;max-width:520px;width:calc(100% - 32px);
+    background:var(--panel);color:var(--ink);box-shadow:var(--sh-2);
+  }
+  dialog#help::backdrop{background:rgba(10,12,18,.55);}
+  .help-head{display:flex;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line);}
+  .help-head h3{margin:0;font-size:15px;}
+  .help-body{padding:16px 18px;font-size:12.5px;color:var(--ink-2);}
+  .help-body h4{margin:16px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--ink-3);}
+  .help-body h4:first-child{margin-top:0;}
+  .keys{display:grid;grid-template-columns:auto 1fr;gap:7px 14px;align-items:center;}
+  .keys kbd{
+    font-family:var(--mono);font-size:11px;background:var(--panel-2);border:1px solid var(--line-2);
+    border-bottom-width:2px;border-radius:5px;padding:2px 6px;color:var(--ink);justify-self:start;
+  }
+  .help-foot{padding:0 18px 18px;}
+
+  /* ---------- responsive ---------- */
+  @media (max-width:1080px){
+    .panel{width:300px;flex-basis:300px;}
+  }
+  @media (max-width:860px){
+    :root{--topbar-h:auto;}
+    .topbar{flex-wrap:wrap;padding:10px 12px;gap:10px;}
+    .brand .tagline{display:none;}
+    .topbar-actions{width:100%;}
+    .topbar-actions button:not(.icon){flex:1 1 auto;}
+    .main{flex-direction:column;overflow-y:auto;}
+    .stage{flex:0 0 auto;padding:12px;}
+    .canvas-shell{width:min(100%,520px);}   /* page scrolls on mobile, so height is free */
+    .panel{
+      width:100%;flex:0 0 auto;border-left:0;border-top:1px solid var(--line);overflow:visible;
+    }
+    .panel-foot{position:sticky;bottom:0;}
+    .stage-hint{display:none;}
+  }
+  @media (max-width:560px){
+    .brand h1{font-size:14px;}
+    .steps{flex-direction:column;align-items:stretch;}
+    button{padding:10px 13px;}
+    .acc-head{padding:14px 14px;}
+    fieldset{padding:0 14px 14px;}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation-duration:.001ms !important;transition-duration:.001ms !important;}
+  }
 </style>
 </head>
 <body>
 <div class="app">
-  <header>
-    <h1>Sticker Cropper</h1>
-    <span>PNG · WEBP · transparent · max side 512px · batch export · split multi-sticker sheets</span>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">✂</span>
+      <div>
+        <h1>Sticker Cropper</h1>
+        <p class="tagline">One-click cutouts · transparent 512px PNG / WEBP · 100% in your browser</p>
+      </div>
+    </div>
+    <div class="spacer"></div>
+    <div class="topbar-actions">
+      <button id="uploadBtn2" class="ghost">＋ Add images</button>
+      <button id="exportAllTop" class="primary" disabled>Download all<span id="batchCountTop"></span></button>
+      <label class="switch" title="Show the manual tools: brush, magic wand, sheet splitter, colour adjustments">
+        <input type="checkbox" id="proMode"> Pro tools
+      </label>
+      <button id="themeBtn" class="icon ghost" aria-label="Colour theme">🌗</button>
+      <button id="helpBtn" class="icon ghost" aria-label="Help and keyboard shortcuts" title="Help and keyboard shortcuts">?</button>
+    </div>
+    <div class="progress" aria-hidden="true"></div>
   </header>
 
   <div class="filmstrip" id="filmstrip">
-    <div class="thumb-add" id="thumbAdd" title="Add images">+</div>
-    <span class="filmstrip-empty" id="filmstripEmpty">Upload one or more images to build a batch — each keeps its own crop, background removal, and adjustments.</span>
+    <div class="thumb-add" id="thumbAdd" title="Add images" role="button" tabindex="0" aria-label="Add images">+</div>
+    <span class="filmstrip-empty" id="filmstripEmpty">Your batch shows up here — every image keeps its own cutout, crop and colours.</span>
   </div>
 
   <div class="main">
     <div class="stage">
       <div class="canvas-shell">
-        <canvas id="view" width="520" height="520"></canvas>
+        <canvas id="view" width="640" height="640" aria-label="Sticker preview and editing canvas"></canvas>
+
         <div class="dropzone" id="dropzone">
-          <p>Drop one or more images here, or upload to start cropping, removing backgrounds, and exporting 512px stickers.</p>
-          <button class="primary" id="uploadBtn">Upload images</button>
+          <span class="hero-kicker">Free · no sign-up · nothing uploaded</span>
+          <h2>Drop an image, get a <em>transparent sticker</em></h2>
+          <ol class="steps">
+            <li><b>1</b> Drop or upload</li>
+            <li><b>2</b> One-click cutout</li>
+            <li><b>3</b> Download 512px</li>
+          </ol>
+          <button class="primary btn-xl" id="uploadBtn">
+            Upload images
+            <span class="sub">PNG · JPG · WEBP · pick as many as you like</span>
+          </button>
+          <p class="drop-note">Or drag files anywhere on this page, or paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p>
+          <div class="trust">
+            <span>🔒 Runs offline in your browser</span>
+            <span>📦 Batch ZIP export</span>
+            <span>✂️ Split sticker sheets</span>
+          </div>
         </div>
       </div>
+      <div class="stage-hint" id="stageHint"></div>
     </div>
 
     <div class="panel">
+      <input type="file" id="fileInput" class="file-input" accept="image/png,image/jpeg,image/webp" multiple>
 
-      <fieldset>
-        <legend>1 · Image</legend>
-        <div class="btnrow">
-          <button id="uploadBtn2" class="full">Add image(s) to batch</button>
-        </div>
-        <input type="file" id="fileInput" class="file-input" accept="image/png,image/jpeg,image/webp" multiple>
-        <p class="hint">Every thumbnail above is a separate sticker with its own settings. Click one to edit it.</p>
-      </fieldset>
+      <!-- ============ cutout ============ -->
+      <section class="acc open" id="accRemove">
+        <button class="acc-head" type="button" aria-expanded="true" aria-controls="fsRemove">
+          <span class="ico" aria-hidden="true">✨</span> Cut out the background
+          <span class="caret" aria-hidden="true">▲</span>
+        </button>
+        <fieldset id="fsRemove" disabled>
+          <legend class="sr-only">Cut out the background</legend>
 
-      <fieldset id="fsSplit" disabled>
-        <legend>2 · Split a sheet into stickers</legend>
-        <p class="hint">Uploaded one image with several stickers on it (like a 6-up sheet)? Turn on marking, draw a box around each sticker — drag corners to resize, drag the middle to move, tap the × to delete — then split them into separate images in the batch.</p>
-        <div class="btnrow" style="margin-bottom:10px;">
-          <button id="toggleSplit" class="full">✂️ Mark regions on this image</button>
-        </div>
-        <div class="row">
-          <label>Auto-grid</label>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="number" id="gridRows" min="1" max="12" value="2" style="width:44px;">
-            <span style="font-size:11px;color:var(--ink-soft);">rows ×</span>
-            <input type="number" id="gridCols" min="1" max="12" value="3" style="width:44px;">
-            <span style="font-size:11px;color:var(--ink-soft);">cols</span>
+          <button id="aiRemove" class="primary full btn-xl">
+            ✨ Remove background
+            <span class="sub">Automatic · finds the subject for you</span>
+          </button>
+          <div class="check">
+            <input type="checkbox" id="aiApplyAll">
+            <label for="aiApplyAll">Do this for every image in the batch</label>
           </div>
-        </div>
-        <div class="btnrow" style="margin-bottom:10px;">
-          <button id="genGrid" class="full">Generate grid, then fine-tune by dragging</button>
-        </div>
-        <div class="row">
-          <label>Regions marked</label>
-          <span class="dims" id="splitCount"><b>0</b></span>
-        </div>
-        <div class="checkbox-row" style="margin:8px 0;">
-          <input type="checkbox" id="removeSheetAfterSplit" checked>
-          <label for="removeSheetAfterSplit">Remove this sheet from batch after splitting</label>
-        </div>
-        <div class="btnrow">
-          <button id="clearRegions">Clear regions</button>
-          <button id="doSplitBtn" class="primary" disabled>Split into images</button>
-        </div>
-        <div class="status" id="splitStatus"></div>
-      </fieldset>
-
-      <fieldset id="fsRemove" disabled>
-        <legend>3 · Remove background</legend>
-
-        <p class="hint">One-click AI cutout finds the subject automatically — works on photos, not just flat colors. Then fine-tune with the manual tools if needed.</p>
-        <div class="btnrow" style="margin-bottom:8px;">
-          <button id="aiRemove" class="primary full">✨ Auto-remove background (AI)</button>
-        </div>
-        <div class="checkbox-row" style="margin-bottom:8px;">
-          <input type="checkbox" id="aiApplyAll">
-          <label for="aiApplyAll">Apply to every image in the batch</label>
-        </div>
-        <div class="status" id="aiStatus"></div>
-        <div class="btnrow" style="margin:10px 0 4px;">
-          <button id="undoRemove">↶ Undo</button>
-          <button id="resetImage" class="danger">Reset this image</button>
-        </div>
-
-        <p class="hint" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px;">Manual touch-up: pick a tool, then click the background or draw with the brush. Magic wand removes connected pixels of a similar color.</p>
-        <div class="toolgrid" style="margin-bottom:10px;">
-          <button id="toolPan">✋ Pan / zoom</button>
-          <button id="toolWand">🪄 Magic wand</button>
-          <button id="toolErase">🧽 Erase (draw)</button>
-          <button id="toolRestore">↩️ Restore (draw)</button>
-        </div>
-        <div class="row">
-          <label for="tolerance">Color tolerance</label>
-          <input type="range" id="tolerance" min="0" max="100" value="30">
-        </div>
-        <div class="row">
-          <label for="feather">Edge feather</label>
-          <input type="range" id="feather" min="0" max="40" value="8">
-        </div>
-        <div class="row">
-          <label for="brush">Brush size</label>
-          <input type="range" id="brush" min="4" max="150" value="30">
-        </div>
-        <div class="row">
-          <label>Sampled color</label>
-          <div class="swatch" id="swatchInner" style="background-color:transparent;"></div>
-        </div>
-        <div class="checkbox-row" style="margin-bottom:10px;">
-          <input type="checkbox" id="globalKey">
-          <label for="globalKey">Remove color everywhere (not just connected area)</label>
-        </div>
-        <div class="btnrow">
-          <button id="autoRemove">Auto-remove edges</button>
-          <button id="softenEdges">Soften edges</button>
-        </div>
-      </fieldset>
-
-      <fieldset id="fsCrop" disabled>
-        <legend>4 · Crop frame</legend>
-        <div class="aspectgrid">
-          <button data-ar="1:1" class="ar active">1:1</button>
-          <button data-ar="4:5" class="ar">4:5</button>
-          <button data-ar="5:4" class="ar">5:4</button>
-          <button data-ar="3:4" class="ar">3:4</button>
-          <button data-ar="4:3" class="ar">4:3</button>
-          <button data-ar="9:16" class="ar">9:16</button>
-          <button data-ar="16:9" class="ar">16:9</button>
-          <button data-ar="2:3" class="ar">2:3</button>
-          <button data-ar="custom" class="ar">Custom</button>
-        </div>
-        <div class="row" id="customRow" style="display:none;">
-          <label>Ratio W : H</label>
-          <div style="display:flex;gap:6px;">
-            <input type="number" id="customW" min="1" value="512">
-            <input type="number" id="customH" min="1" value="512">
+          <div class="status" id="aiStatus"></div>
+          <div class="btnrow" style="margin-top:6px;">
+            <button id="undoRemove" title="Undo the last change (Ctrl+Z)">↶ Undo</button>
+            <button id="resetImage" class="danger" title="Back to the original upload">Start over</button>
           </div>
-        </div>
-        <div class="row">
-          <label for="zoom">Zoom</label>
-          <input type="range" id="zoom" min="0.05" max="5" step="0.01" value="1">
-        </div>
-        <div class="btnrow">
-          <button id="centerView" class="full">Center image in frame</button>
-        </div>
-        <div style="margin-top:10px;"><button class="apply-all" id="applyAspectAll">Use this ratio for every image in the batch</button></div>
-      </fieldset>
 
-      <fieldset id="fsAdjust" disabled>
-        <legend>5 · Adjust</legend>
-        <div class="row">
-          <label for="brightness">Brightness</label>
-          <input type="range" id="brightness" min="50" max="150" value="100">
-        </div>
-        <div class="row">
-          <label for="contrast">Contrast</label>
-          <input type="range" id="contrast" min="50" max="150" value="100">
-        </div>
-        <div class="row">
-          <label for="saturate">Saturation</label>
-          <input type="range" id="saturate" min="0" max="200" value="100">
-        </div>
-        <div class="btnrow">
-          <button id="resetAdjust" class="full">Reset adjustments</button>
-        </div>
-      </fieldset>
+          <details class="more" data-pro>
+            <summary>Fine-tune by hand</summary>
+            <div class="more-body">
+              <p class="hint">Pick a tool, then work on the canvas. The wand clears connected pixels of a similar colour; the brushes paint transparency in or out.</p>
+              <div class="toolgrid">
+                <button id="toolPan" aria-pressed="false">✋ Pan / zoom</button>
+                <button id="toolWand" aria-pressed="false">🪄 Magic wand</button>
+                <button id="toolErase" aria-pressed="false">🧽 Erase</button>
+                <button id="toolRestore" aria-pressed="false">↩️ Restore</button>
+              </div>
+              <div class="row">
+                <label for="tolerance">Tolerance</label>
+                <input type="range" id="tolerance" min="0" max="100" value="30" data-unit="%">
+                <output class="val" id="toleranceVal" for="tolerance">30%</output>
+              </div>
+              <div class="row">
+                <label for="feather">Edge feather</label>
+                <input type="range" id="feather" min="0" max="40" value="8" data-unit="px">
+                <output class="val" id="featherVal" for="feather">8px</output>
+              </div>
+              <div class="row">
+                <label for="brush">Brush size</label>
+                <input type="range" id="brush" min="4" max="150" value="30" data-unit="px">
+                <output class="val" id="brushVal" for="brush">30px</output>
+              </div>
+              <div class="row">
+                <label>Sampled colour</label>
+                <div class="swatch" id="swatchInner" style="background-color:transparent;" title="Last colour picked by the magic wand"></div>
+              </div>
+              <div class="check">
+                <input type="checkbox" id="globalKey">
+                <label for="globalKey">Wand removes that colour everywhere, not just the connected area</label>
+              </div>
+              <div class="btnrow">
+                <button id="autoRemove" title="Flood-fill from the image border">Clear edges</button>
+                <button id="softenEdges" title="Blur just the alpha channel near cutout edges">Soften edges</button>
+              </div>
+            </div>
+          </details>
+        </fieldset>
+      </section>
 
-      <fieldset id="fsExport" disabled>
-        <legend>6 · Export</legend>
-        <div class="row">
-          <label>This image's output size</label>
-          <span class="dims" id="dimsLabel"><b>512 × 512</b> px</span>
-        </div>
-        <div class="exportbar" style="margin:10px 0;">
-          <select id="format">
-            <option value="image/png">PNG</option>
-            <option value="image/webp">WEBP</option>
-          </select>
-        </div>
-        <div class="row" id="qualityRow" style="display:none;">
-          <label for="quality">WEBP quality</label>
-          <input type="range" id="quality" min="10" max="100" value="92">
-        </div>
-        <div class="btnrow" style="margin-bottom:10px;">
-          <button id="exportOne" class="full">Download this image</button>
-        </div>
-        <button id="exportAll" class="primary full">Export all (<span id="batchCount">0</span>) as ZIP</button>
-        <div class="status" id="exportStatus"></div>
-      </fieldset>
+      <!-- ============ crop ============ -->
+      <section class="acc open" id="accCrop">
+        <button class="acc-head" type="button" aria-expanded="true" aria-controls="fsCrop">
+          <span class="ico" aria-hidden="true">⛶</span> Crop &amp; frame
+          <span class="caret" aria-hidden="true">▲</span>
+        </button>
+        <fieldset id="fsCrop" disabled>
+          <legend class="sr-only">Crop and frame</legend>
+          <div class="aspectgrid">
+            <button data-ar="1:1" class="ar active">1:1</button>
+            <button data-ar="4:5" class="ar">4:5</button>
+            <button data-ar="5:4" class="ar">5:4</button>
+            <button data-ar="3:4" class="ar">3:4</button>
+            <button data-ar="4:3" class="ar">4:3</button>
+            <button data-ar="9:16" class="ar">9:16</button>
+            <button data-ar="16:9" class="ar">16:9</button>
+            <button data-ar="2:3" class="ar">2:3</button>
+            <button data-ar="custom" class="ar">Custom</button>
+          </div>
+          <div class="row" id="customRow" style="display:none;">
+            <label>Ratio W : H</label>
+            <div style="display:flex;gap:6px;">
+              <input type="number" id="customW" min="1" value="512" aria-label="Custom ratio width">
+              <input type="number" id="customH" min="1" value="512" aria-label="Custom ratio height">
+            </div>
+          </div>
+          <div class="row">
+            <label for="zoom">Zoom</label>
+            <input type="range" id="zoom" min="0.05" max="5" step="0.01" value="1" data-fmt="x">
+            <output class="val" id="zoomVal" for="zoom">1.00×</output>
+          </div>
+          <p class="hint" style="margin:2px 0 10px;">Drag the image on the canvas to reposition it; scroll to zoom.</p>
+          <div class="btnrow">
+            <button id="centerView" class="full">Fit image in frame</button>
+          </div>
+          <div style="margin-top:10px;"><button class="link-btn" id="applyAspectAll">Use this ratio for the whole batch</button></div>
+        </fieldset>
+      </section>
 
-      <p class="credit">Transparent PNG/WEBP · long side always 512px, short side ≤512px, aspect preserved · each thumbnail exports with its own crop, background, and adjustments · split a multi-sticker sheet into separate images before cropping each one. AI background removal runs locally in your browser via <a href="https://img.ly" target="_blank" rel="noopener">IMG.LY background-removal</a> — nothing is uploaded to a server. First use downloads a ~40–80MB model, cached afterward.</p>
+      <!-- ============ adjust (pro) ============ -->
+      <section class="acc" id="accAdjust" data-pro>
+        <button class="acc-head" type="button" aria-expanded="false" aria-controls="fsAdjust">
+          <span class="ico" aria-hidden="true">🎚</span> Colour
+          <span class="caret" aria-hidden="true">▲</span>
+        </button>
+        <fieldset id="fsAdjust" disabled>
+          <legend class="sr-only">Colour adjustments</legend>
+          <div class="row">
+            <label for="brightness">Brightness</label>
+            <input type="range" id="brightness" min="50" max="150" value="100" data-unit="%">
+            <output class="val" id="brightnessVal" for="brightness">100%</output>
+          </div>
+          <div class="row">
+            <label for="contrast">Contrast</label>
+            <input type="range" id="contrast" min="50" max="150" value="100" data-unit="%">
+            <output class="val" id="contrastVal" for="contrast">100%</output>
+          </div>
+          <div class="row">
+            <label for="saturate">Saturation</label>
+            <input type="range" id="saturate" min="0" max="200" value="100" data-unit="%">
+            <output class="val" id="saturateVal" for="saturate">100%</output>
+          </div>
+          <div class="btnrow">
+            <button id="resetAdjust" class="full">Reset colour</button>
+          </div>
+        </fieldset>
+      </section>
+
+      <!-- ============ split sheet (pro) ============ -->
+      <section class="acc" id="accSplit" data-pro>
+        <button class="acc-head" type="button" aria-expanded="false" aria-controls="fsSplit">
+          <span class="ico" aria-hidden="true">✂️</span> Split a sheet
+          <span class="tag">optional</span>
+          <span class="caret" aria-hidden="true">▲</span>
+        </button>
+        <fieldset id="fsSplit" disabled>
+          <legend class="sr-only">Split a sheet into separate stickers</legend>
+          <p class="hint">Got several stickers on one image? Mark a box around each one, then split them into separate images in the batch.</p>
+          <div class="btnrow" style="margin-bottom:10px;">
+            <button id="toggleSplit" class="full">✂️ Mark regions on this image</button>
+          </div>
+          <div class="row">
+            <label>Auto-grid</label>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="number" id="gridRows" min="1" max="12" value="2" style="width:46px;" aria-label="Grid rows">
+              <span style="font-size:11px;color:var(--ink-3);">rows ×</span>
+              <input type="number" id="gridCols" min="1" max="12" value="3" style="width:46px;" aria-label="Grid columns">
+              <span style="font-size:11px;color:var(--ink-3);">cols</span>
+            </div>
+          </div>
+          <div class="btnrow" style="margin-bottom:10px;">
+            <button id="genGrid" class="full">Generate grid</button>
+          </div>
+          <div class="row">
+            <label>Regions marked</label>
+            <span class="dims" id="splitCount"><b>0</b></span>
+          </div>
+          <div class="check">
+            <input type="checkbox" id="removeSheetAfterSplit" checked>
+            <label for="removeSheetAfterSplit">Drop the original sheet after splitting</label>
+          </div>
+          <div class="btnrow">
+            <button id="clearRegions">Clear</button>
+            <button id="doSplitBtn" class="primary" disabled>Split</button>
+          </div>
+          <div class="status" id="splitStatus"></div>
+        </fieldset>
+      </section>
+
+      <p class="credit">
+        Exports keep the long side at 512px with the aspect ratio you pick, alpha included.
+        AI cutouts run locally through <a href="https://img.ly" target="_blank" rel="noopener">IMG.LY background-removal</a> —
+        no image ever leaves your device. The first cutout downloads a ~40–80MB model, cached by the browser afterwards.
+      </p>
+
+      <!-- ============ export (sticky) ============ -->
+      <div class="panel-foot">
+        <section class="acc open">
+          <div class="acc-head" aria-hidden="true"><span class="ico">⬇</span> Export <span class="caret" style="visibility:hidden">▲</span></div>
+          <fieldset id="fsExport" disabled>
+            <legend class="sr-only">Export</legend>
+            <div class="exportbar">
+              <select id="format" aria-label="File format">
+                <option value="image/png">PNG (best quality)</option>
+                <option value="image/webp">WEBP (smaller file)</option>
+              </select>
+              <span class="dims" id="dimsLabel"><b>512 × 512</b> px</span>
+            </div>
+            <div class="row" id="qualityRow" style="display:none;">
+              <label for="quality">Quality</label>
+              <input type="range" id="quality" min="10" max="100" value="92" data-unit="%">
+              <output class="val" id="qualityVal" for="quality">92%</output>
+            </div>
+            <div class="stack">
+              <button id="exportAll" class="primary full" disabled>Download all (<span id="batchCount">0</span>) as ZIP</button>
+              <button id="exportOne" class="full">Download this one</button>
+            </div>
+            <div class="status" id="exportStatus"></div>
+          </fieldset>
+        </section>
+      </div>
+
     </div>
   </div>
 </div>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<div class="dragveil" aria-hidden="true"><div>Drop images to add them</div></div>
+
+<dialog id="help">
+  <div class="help-head">
+    <span class="logo" aria-hidden="true">✂</span>
+    <h3>How it works</h3>
+  </div>
+  <div class="help-body">
+    <h4>The short version</h4>
+    <p style="margin:0 0 4px;">Upload one or more images → hit <b>Remove background</b> → pick a ratio → download. Every image in the strip keeps its own settings, and <b>Download all</b> zips the batch.</p>
+    <h4>Shortcuts</h4>
+    <div class="keys">
+      <kbd>Ctrl</kbd><span>+ <kbd>V</kbd> paste an image from the clipboard</span>
+      <kbd>Ctrl</kbd><span>+ <kbd>Z</kbd> undo the last cutout change</span>
+      <kbd>←</kbd><span>/ <kbd>→</kbd> move through the batch</span>
+      <kbd>V</kbd><span>pan · <kbd>W</kbd> wand · <kbd>E</kbd> erase · <kbd>R</kbd> restore (Pro tools)</span>
+      <kbd>[</kbd><span>/ <kbd>]</kbd> smaller / bigger brush</span>
+    </div>
+    <h4>Theme</h4>
+    <p style="margin:0;">The 🌗 button in the top bar cycles system → light → dark. Your choice is remembered, and the transparency checkerboard follows it.</p>
+    <h4>Privacy</h4>
+    <p style="margin:0;">Everything runs client-side. Images are never uploaded; the only network request is the one-time AI model download.</p>
+  </div>
+  <div class="help-foot"><button class="primary full" id="helpClose">Got it</button></div>
+</dialog>
+
 <a id="downloadLink" class="download-link"></a>
 
 <script>
@@ -346,6 +741,11 @@
   // shared tool/ui state (not per-image)
   const ui = { tool:'pan', brush:30, tolerance:30, feather:8, dragging:false, painting:false, lastX:0, lastY:0, mode:'crop', splitDrag:null };
 
+  // Assigned by the UI-shell block at the bottom of this file. Declared here as
+  // no-ops so the editor logic can call them freely regardless of load order.
+  let syncRangeOutputs = ()=>{};
+  let updateStageHint = ()=>{};
+
   // ---- undo history (per-item stack of full-image pixel snapshots) ----
   const UNDO_LIMIT = 12;
   function pushUndo(item){
@@ -364,14 +764,45 @@
     return true;
   }
 
-  // ---- checkerboard pattern ----
+  // ---- theme-aware canvas colours ----
+  // Everything the canvas paints (checkerboard, dimmed area outside the crop
+  // frame, frame + region accents) is read from the CSS custom properties, so
+  // light and dark themes stay in sync with the rest of the UI.
+  const T = {
+    chkA:'#ffffff', chkB:'#eaecf1', dim:'rgba(24,27,36,.42)',
+    edge:'rgba(24,27,36,.18)', accent:'#5b4bff', accentRGB:'91,75,255'
+  };
+  function hexToRgb(hex){
+    const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec((hex||'').trim());
+    if (!m) return null;
+    return [parseInt(m[1],16), parseInt(m[2],16), parseInt(m[3],16)].join(',');
+  }
+  function readThemeColors(){
+    const cs = getComputedStyle(document.documentElement);
+    const g = (name, fallback)=> ((cs.getPropertyValue(name)||'').trim() || fallback);
+    T.chkA   = g('--chk-a', T.chkA);
+    T.chkB   = g('--chk-b', T.chkB);
+    T.dim    = g('--canvas-dim', T.dim);
+    T.edge   = g('--canvas-edge', T.edge);
+    T.accent = g('--accent', T.accent);
+    T.accentRGB = hexToRgb(T.accent) || T.accentRGB;
+  }
+  const accentA = (alpha)=> `rgba(${T.accentRGB},${alpha})`;
+
+  // ---- checkerboard pattern (rebuilt whenever the theme changes) ----
+  const CHK = 11; // square size — larger and lower-contrast than a classic 8px grid
   const checkerCanvas = document.createElement('canvas');
-  checkerCanvas.width = 16; checkerCanvas.height = 16;
+  checkerCanvas.width = CHK*2; checkerCanvas.height = CHK*2;
   const cctx = checkerCanvas.getContext('2d');
-  cctx.fillStyle = '#ffffff'; cctx.fillRect(0,0,16,16);
-  cctx.fillStyle = '#c9cbcf';
-  cctx.fillRect(0,0,8,8); cctx.fillRect(8,8,8,8);
-  const checkerPattern = ctx.createPattern(checkerCanvas, 'repeat');
+  let checkerPattern = null;
+  function buildChecker(){
+    readThemeColors();
+    cctx.fillStyle = T.chkA; cctx.fillRect(0,0,CHK*2,CHK*2);
+    cctx.fillStyle = T.chkB;
+    cctx.fillRect(0,0,CHK,CHK); cctx.fillRect(CHK,CHK,CHK,CHK);
+    checkerPattern = ctx.createPattern(checkerCanvas, 'repeat');
+  }
+  buildChecker();
 
   function smallChecker(targetCtx, w, h){
     const p = targetCtx.createPattern(checkerCanvas, 'repeat');
@@ -407,6 +838,7 @@
     zoomEl.min = minZoom.toFixed(3);
     if (item.zoom < minZoom) item.zoom = minZoom;
     zoomEl.value = item.zoom;
+    syncRangeOutputs();
   }
   function toSrc(item, frame, vx, vy){
     const scale = currentScale(item, frame);
@@ -444,7 +876,7 @@
     ctx.drawImage(item.srcCanvas, f.offX, f.offY, f.w, f.h);
     ctx.restore();
     ctx.save();
-    ctx.strokeStyle = 'rgba(20,20,24,.25)';
+    ctx.strokeStyle = T.edge;
     ctx.lineWidth = 1;
     ctx.strokeRect(f.offX+0.5, f.offY+0.5, Math.max(0,f.w-1), Math.max(0,f.h-1));
     ctx.restore();
@@ -454,12 +886,12 @@
       if (r.w<=0 || r.h<=0) return;
       const v = splitToView(item, r);
       ctx.save();
-      ctx.fillStyle = 'rgba(106,76,255,.14)';
+      ctx.fillStyle = accentA(.16);
       ctx.fillRect(v.x, v.y, v.w, v.h);
-      ctx.strokeStyle = '#6a4cff';
+      ctx.strokeStyle = T.accent;
       ctx.lineWidth = 2;
       ctx.strokeRect(v.x+1, v.y+1, Math.max(0,v.w-2), Math.max(0,v.h-2));
-      ctx.fillStyle = '#6a4cff';
+      ctx.fillStyle = T.accent;
       [[v.x,v.y],[v.x+v.w,v.y],[v.x,v.y+v.h],[v.x+v.w,v.y+v.h]].forEach(([hx,hy])=>{
         ctx.beginPath(); ctx.arc(hx,hy,4,0,Math.PI*2); ctx.fill();
       });
@@ -467,7 +899,7 @@
       ctx.font = '700 11px -apple-system, sans-serif';
       const label = String(i+1);
       const lw = ctx.measureText(label).width;
-      ctx.fillStyle = 'rgba(106,76,255,.92)';
+      ctx.fillStyle = accentA(.94);
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(v.x+4, v.y+4, lw+10, 16, 3) : ctx.rect(v.x+4, v.y+4, lw+10, 16);
       ctx.fill();
       ctx.fillStyle = '#ffffff';
@@ -508,18 +940,32 @@
       ctx.drawImage(item.srcCanvas, destX, destY, destW, destH);
       ctx.restore();
 
+      // dim everything outside the crop frame
       ctx.save();
-      ctx.fillStyle = 'rgba(20,20,24,0.55)';
+      ctx.fillStyle = T.dim;
       ctx.beginPath();
       ctx.rect(0,0,VIEW_W,VIEW_H);
       ctx.rect(frame.x, frame.y, frame.w, frame.h);
       ctx.fill('evenodd');
       ctx.restore();
 
+      // frame outline + corner brackets so the crop edge stays readable on any art
       ctx.save();
-      ctx.strokeStyle = '#6a4cff';
+      ctx.strokeStyle = T.accent;
       ctx.lineWidth = 2;
       ctx.strokeRect(frame.x+1, frame.y+1, frame.w-2, frame.h-2);
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      const c = Math.min(26, frame.w/5, frame.h/5);
+      [[frame.x,frame.y,1,1],[frame.x+frame.w,frame.y,-1,1],
+       [frame.x,frame.y+frame.h,1,-1],[frame.x+frame.w,frame.y+frame.h,-1,-1]]
+        .forEach(([cx,cy,sx,sy])=>{
+          ctx.beginPath();
+          ctx.moveTo(cx + sx*2, cy + sy*c);
+          ctx.lineTo(cx + sx*2, cy + sy*2);
+          ctx.lineTo(cx + sx*c, cy + sy*2);
+          ctx.stroke();
+        });
       ctx.restore();
 
       refreshActiveThumb(item);
@@ -607,6 +1053,8 @@
     showSwatch(item.keyColor || {r:0,g:0,b:0,a:0});
     rebuildFilmstrip();
     updateSplitStatus();
+    syncRangeOutputs();
+    updateStageHint();
     render();
   }
 
@@ -628,6 +1076,7 @@
     rebuildFilmstrip();
     if (activeIndex >= 0) setActive(activeIndex);
     document.getElementById('exportAll').disabled = items.length === 0;
+    updateStageHint();
   }
 
   // ---- loading files ----
@@ -673,12 +1122,8 @@
   thumbAdd.addEventListener('click', ()=>fileInput.click());
   fileInput.addEventListener('change', (e)=>{ if (e.target.files.length) loadFiles(e.target.files); fileInput.value=''; });
 
-  ['dragover','dragenter'].forEach(evt=>{
-    view.parentElement.addEventListener(evt, (e)=>{ e.preventDefault(); if (!items.length) dropzone.classList.remove('hidden'); });
-  });
-  view.parentElement.addEventListener('drop', (e)=>{
-    e.preventDefault();
-    if (e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
+  thumbAdd.addEventListener('keydown', (e)=>{
+    if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); fileInput.click(); }
   });
 
   // ---- tools ----
@@ -688,11 +1133,16 @@
   };
   function setTool(t){
     ui.tool = t;
-    Object.entries(toolButtons).forEach(([k,btn])=>btn.classList.toggle('active', k===t));
+    Object.entries(toolButtons).forEach(([k,btn])=>{
+      const on = k===t;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
     view.classList.remove('tool-erase','tool-restore','tool-wand');
     if (t==='erase') view.classList.add('tool-erase');
     if (t==='restore') view.classList.add('tool-restore');
     if (t==='wand') view.classList.add('tool-wand');
+    updateStageHint();
   }
   toolButtons.pan.addEventListener('click', ()=>setTool('pan'));
   toolButtons.wand.addEventListener('click', ()=>setTool('wand'));
@@ -743,6 +1193,7 @@
     item.zoom = Math.min(5, Math.max(minZoom, item.zoom + delta));
     document.getElementById('zoom').min = minZoom.toFixed(3);
     document.getElementById('zoom').value = item.zoom;
+    syncRangeOutputs();
     render();
   }, {passive:false});
 
@@ -877,6 +1328,7 @@
     document.getElementById('fsRemove').disabled = on || !hasItem;
     document.getElementById('fsCrop').disabled = on || !hasItem;
     updateSplitStatus();
+    updateStageHint();
     render();
   }
 
@@ -1240,7 +1692,8 @@
       setTimeout(()=>setAiStatus(''), 4000);
     } catch(err){
       console.error(err);
-      setAiStatus('AI removal failed (offline, or the model CDN is blocked by your network/browser). You can still use the manual tools below.');
+      const why = (err && err.message) ? err.message : 'unknown error';
+      setAiStatus('AI removal failed: ' + why + ' — check the connection (the model comes from a CDN). The manual tools still work.');
     } finally {
       btn.disabled = false;
       document.querySelectorAll('#fsRemove button, #fsRemove input').forEach(el=>el.disabled = false);
@@ -1324,6 +1777,7 @@
     document.getElementById('brightness').value=100;
     document.getElementById('contrast').value=100;
     document.getElementById('saturate').value=100;
+    syncRangeOutputs();
     render();
   });
 
@@ -1416,6 +1870,225 @@
     a.click();
     setTimeout(()=>URL.revokeObjectURL(url), 4000);
     status.textContent = `Done — ${items.length} sticker(s) zipped.`;
+  });
+
+  // ==========================================================================
+  //  UI shell — progressive disclosure, feedback, shortcuts
+  //  (presentation only; the editing engine above is untouched)
+  // ==========================================================================
+
+  // ---- toasts: one per source, updated in place so progress doesn't spam ----
+  const toastWrap = document.getElementById('toasts');
+  const liveToasts = {};
+  function toast(key, msg){
+    let t = liveToasts[key];
+    if (!msg){
+      if (t){ clearTimeout(t.timer); t.el.remove(); delete liveToasts[key]; }
+      return;
+    }
+    if (!t){
+      const el = document.createElement('div');
+      el.className = 'toast';
+      toastWrap.appendChild(el);
+      t = liveToasts[key] = { el };
+    }
+    t.el.classList.remove('out');
+    t.el.textContent = msg;
+    clearTimeout(t.timer);
+    t.timer = setTimeout(()=>{
+      t.el.classList.add('out');
+      setTimeout(()=>{ t.el.remove(); delete liveToasts[key]; }, 260);
+    }, 4200);
+  }
+  // mirror the in-panel status lines so feedback is visible even when the
+  // panel is scrolled away (or collapsed on mobile)
+  ['aiStatus','splitStatus','exportStatus'].forEach(id=>{
+    const el = document.getElementById(id);
+    new MutationObserver(()=>toast(id, el.textContent.trim()))
+      .observe(el, {childList:true, characterData:true, subtree:true});
+  });
+
+  // ---- collapsible sections ----
+  document.querySelectorAll('.acc > button.acc-head').forEach(head=>{
+    head.addEventListener('click', ()=>{
+      const open = head.parentElement.classList.toggle('open');
+      head.setAttribute('aria-expanded', String(open));
+    });
+  });
+
+  // ---- simple by default, everything on demand ----
+  const proToggle = document.getElementById('proMode');
+  const PRO_KEY = 'stickercropper.pro';
+  try { proToggle.checked = localStorage.getItem(PRO_KEY) === '1'; } catch(e){}
+  function applyPro(){
+    const on = proToggle.checked;
+    document.body.classList.toggle('pro-on', on);
+    if (!on){
+      if (ui.mode === 'split') setSplitMode(false);
+      if (ui.tool !== 'pan') setTool('pan');
+    }
+    try { localStorage.setItem(PRO_KEY, on ? '1' : '0'); } catch(e){}
+  }
+  proToggle.addEventListener('change', ()=>{
+    applyPro();
+    toast('pro', proToggle.checked
+      ? 'Pro tools on — manual brushes, sheet splitting and colour.'
+      : 'Back to the simple view.');
+  });
+  applyPro();
+
+  // ---- light / dark / system theme ----
+  const THEME_KEY = 'stickercropper.theme';
+  const themeBtn = document.getElementById('themeBtn');
+  const themeOrder = ['auto','light','dark'];
+  const themeMeta = {
+    auto:  {icon:'🌗',  label:'Theme: follows your system'},
+    light: {icon:'☀️', label:'Theme: light'},
+    dark:  {icon:'🌙',  label:'Theme: dark'}
+  };
+  const sysDark = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  let themePref = themeMeta[document.documentElement.dataset.themePref] ? document.documentElement.dataset.themePref : 'auto';
+  function applyTheme(){
+    const dark = themePref === 'dark' || (themePref === 'auto' && !!(sysDark && sysDark.matches));
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.documentElement.dataset.themePref = themePref;
+    themeBtn.textContent = themeMeta[themePref].icon;
+    themeBtn.title = themeMeta[themePref].label + ' — click to switch';
+    themeBtn.setAttribute('aria-label', themeMeta[themePref].label);
+    buildChecker();                     // repaint the preview surface for the new theme
+    items.forEach(it=>refreshActiveThumb(it));
+    render();
+  }
+  themeBtn.addEventListener('click', ()=>{
+    themePref = themeOrder[(themeOrder.indexOf(themePref) + 1) % themeOrder.length];
+    try { localStorage.setItem(THEME_KEY, themePref); } catch(e){}
+    applyTheme();
+    toast('theme', themeMeta[themePref].label);
+  });
+  if (sysDark && sysDark.addEventListener){
+    sysDark.addEventListener('change', ()=>{ if (themePref === 'auto') applyTheme(); });
+  }
+  applyTheme();
+
+  // ---- live read-outs next to every slider ----
+  const ranges = [...document.querySelectorAll('input[type=range]')]
+    .filter(r => document.getElementById(r.id + 'Val'));
+  syncRangeOutputs = ()=>{
+    ranges.forEach(r=>{
+      const out = document.getElementById(r.id + 'Val');
+      const v = parseFloat(r.value);
+      out.textContent = r.dataset.fmt === 'x'
+        ? v.toFixed(2) + '×'
+        : Math.round(v) + (r.dataset.unit || '');
+    });
+  };
+  ranges.forEach(r=>r.addEventListener('input', syncRangeOutputs));
+  syncRangeOutputs();
+
+  // ---- top-bar export mirrors the real one in the sticky footer ----
+  const exportAllBtn = document.getElementById('exportAll');
+  const exportAllTop = document.getElementById('exportAllTop');
+  const batchCountEl = document.getElementById('batchCount');
+  const batchCountTop = document.getElementById('batchCountTop');
+  function syncExportTop(){
+    exportAllTop.disabled = exportAllBtn.disabled;
+    const n = batchCountEl.textContent.trim();
+    batchCountTop.textContent = (n && n !== '0') ? ` (${n})` : '';
+  }
+  new MutationObserver(syncExportTop).observe(exportAllBtn, {attributes:true, attributeFilter:['disabled']});
+  new MutationObserver(syncExportTop).observe(batchCountEl, {childList:true, characterData:true, subtree:true});
+  exportAllTop.addEventListener('click', ()=>exportAllBtn.click());
+  syncExportTop();
+
+  // ---- contextual hint pinned under the canvas ----
+  const hintEl = document.getElementById('stageHint');
+  const TOOL_HINTS = {
+    pan:'Drag to reposition · scroll to zoom',
+    wand:'Click a background colour to clear it',
+    erase:'Draw over what you want gone · [ ] resizes the brush',
+    restore:'Draw to bring pixels back'
+  };
+  updateStageHint = ()=>{
+    if (!items.length){ hintEl.textContent = ''; return; }
+    hintEl.textContent = (ui.mode === 'split')
+      ? 'Drag a box around each sticker · corners resize · × deletes'
+      : (TOOL_HINTS[ui.tool] || '');
+  };
+  updateStageHint();
+
+  // ---- busy indicator driven by the AI button's own disabled state ----
+  const aiBtn = document.getElementById('aiRemove');
+  new MutationObserver(()=>document.body.classList.toggle('busy', aiBtn.disabled))
+    .observe(aiBtn, {attributes:true, attributeFilter:['disabled']});
+
+  // ---- drop files anywhere on the page ----
+  let dragDepth = 0;
+  const hasFiles = (e)=> !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  window.addEventListener('dragenter', (e)=>{
+    if (!hasFiles(e)) return;
+    e.preventDefault(); dragDepth++; document.body.classList.add('dropping');
+  });
+  window.addEventListener('dragover', (e)=>{ if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('dragleave', (e)=>{
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth-1);
+    if (!dragDepth) document.body.classList.remove('dropping');
+  });
+  window.addEventListener('drop', (e)=>{
+    if (!hasFiles(e)) return;
+    e.preventDefault(); dragDepth = 0; document.body.classList.remove('dropping');
+    if (e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
+  });
+
+  // ---- paste an image straight from the clipboard ----
+  window.addEventListener('paste', (e)=>{
+    const imgs = Array.from((e.clipboardData && e.clipboardData.files) || [])
+      .filter(f=>f.type.startsWith('image/'));
+    if (!imgs.length) return;
+    e.preventDefault();
+    loadFiles(imgs);
+    toast('paste', `Pasted ${imgs.length} image${imgs.length>1?'s':''}.`);
+  });
+
+  // ---- help dialog ----
+  const helpDlg = document.getElementById('help');
+  function openHelp(){
+    if (typeof helpDlg.showModal === 'function') helpDlg.showModal();
+    else helpDlg.setAttribute('open','');
+  }
+  document.getElementById('helpBtn').addEventListener('click', openHelp);
+  document.getElementById('helpClose').addEventListener('click', ()=>helpDlg.close());
+  helpDlg.addEventListener('click', (e)=>{ if (e.target === helpDlg) helpDlg.close(); });
+
+  // ---- keyboard shortcuts ----
+  window.addEventListener('keydown', (e)=>{
+    const el = document.activeElement;
+    if (el && ['INPUT','TEXTAREA','SELECT'].includes(el.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (helpDlg.open) return;
+    if (e.key === '?'){ e.preventDefault(); openHelp(); return; }
+    if (!items.length) return;
+
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft'){
+      if (items.length < 2) return;
+      e.preventDefault();
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      setActive((activeIndex + dir + items.length) % items.length);
+      return;
+    }
+    if (e.key === '[' || e.key === ']'){
+      e.preventDefault();
+      const br = document.getElementById('brush');
+      br.value = Math.min(150, Math.max(4, parseInt(br.value,10) + (e.key === '[' ? -6 : 6)));
+      ui.brush = parseInt(br.value,10);
+      syncRangeOutputs();
+      toast('brush', `Brush ${ui.brush}px`);
+      return;
+    }
+    if (ui.mode === 'split' || !proToggle.checked) return;
+    const map = {v:'pan', w:'wand', e:'erase', r:'restore'};
+    const t = map[e.key.toLowerCase()];
+    if (t){ e.preventDefault(); setTool(t); }
   });
 
   render();
